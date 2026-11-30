@@ -171,14 +171,14 @@ def _relink_orphans(conn: Connection) -> int:
 def load_delivery(engine: Engine, folder: str | Path) -> dict:
     """Extract, transform and load one delivery folder in a single transaction. Returns stats."""
     folder = Path(folder)
-    files, files_hash = read_delivery(folder)
-    transformed = transform_delivery(files)
-    row_counts = {k: len(f.rows) for k, f in files.items()}
+    delivery = read_delivery(folder)
+    transformed = transform_delivery(delivery.files)
+    row_counts = {k: len(f.df) for k, f in delivery.files.items()}
     issues: list[dict] = [i for tr in transformed.values() for i in tr.issues]
     stats: dict = {"rows_read": row_counts}
 
     with engine.begin() as conn:
-        delivery_id = _register_delivery(conn, folder, files_hash, row_counts)
+        delivery_id = _register_delivery(conn, folder, delivery.fingerprint, row_counts)
 
         stats["products"] = _upsert_master(conn, transformed.get("products"), db.products, "product_id", delivery_id)
         if "campaigns" in transformed:

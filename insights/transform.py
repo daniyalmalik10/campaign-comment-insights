@@ -7,9 +7,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import NamedTuple
 
 from . import clean as C
-from .extract import FileRead, RawRow
+from .extract import LINE_COL, FileFrame
+
+
+class _Row(NamedTuple):
+    line: int                # line in the source file where the row starts
+    values: dict[str, str]   # canonical column -> raw string
 
 
 @dataclass
@@ -19,7 +25,7 @@ class Transformed:
     issues: list[dict] = field(default_factory=list)
 
 
-def _issue(issues: list[dict], row: RawRow | None, file: str, record_id, column, issue, raw) -> None:
+def _issue(issues: list[dict], row: _Row | None, file: str, record_id, column, issue, raw) -> None:
     if issue is None:
         return
     issue_type, action = issue
@@ -30,10 +36,18 @@ def _issue(issues: list[dict], row: RawRow | None, file: str, record_id, column,
     })
 
 
-def _drop_exact_duplicates(fr: FileRead, issues: list[dict], id_col: str) -> list[RawRow]:
+def _rows(fr: FileFrame) -> list[_Row]:
+    out = []
+    for rec in fr.df.to_dict("records"):
+        line = int(rec.pop(LINE_COL))
+        out.append(_Row(line, rec))
+    return out
+
+
+def _drop_exact_duplicates(fr: FileFrame, issues: list[dict], id_col: str) -> list[_Row]:
     seen: set[tuple] = set()
     out = []
-    for row in fr.rows:
+    for row in _rows(fr):
         key = tuple(row.values.values())
         if key in seen:
             _issue(issues, row, fr.file, row.values.get(id_col, "").strip(), None,
@@ -44,7 +58,7 @@ def _drop_exact_duplicates(fr: FileRead, issues: list[dict], id_col: str) -> lis
     return out
 
 
-def _last_wins(records: list[tuple[RawRow, dict]], key: str, file: str, issues: list[dict]) -> list[dict]:
+def _last_wins(records: list[tuple[_Row, dict]], key: str, file: str, issues: list[dict]) -> list[dict]:
     by_id: dict[str, dict] = {}
     for row, rec in records:
         if rec[key] in by_id:
@@ -53,7 +67,7 @@ def _last_wins(records: list[tuple[RawRow, dict]], key: str, file: str, issues: 
     return list(by_id.values())
 
 
-def _file_notes(fr: FileRead, issues: list[dict]) -> None:
+def _file_notes(fr: FileFrame, issues: list[dict]) -> None:
     for issue_type, raw, action in fr.notes:
         _issue(issues, None, fr.file, None, None, (issue_type, action), raw)
 
@@ -72,7 +86,7 @@ def _field(row, fr, issues, record_id, col, fn, *args):
     return value
 
 
-def transform_products(fr: FileRead) -> Transformed:
+def transform_products(fr: FileFrame) -> Transformed:
     issues: list[dict] = []
     _file_notes(fr, issues)
     recs = []
@@ -90,7 +104,7 @@ def transform_products(fr: FileRead) -> Transformed:
     return Transformed("products", _last_wins(recs, "product_id", fr.file, issues), issues)
 
 
-def transform_campaigns(fr: FileRead) -> Transformed:
+def transform_campaigns(fr: FileFrame) -> Transformed:
     issues: list[dict] = []
     _file_notes(fr, issues)
     recs = []
@@ -113,7 +127,7 @@ def transform_campaigns(fr: FileRead) -> Transformed:
     return Transformed("campaigns", _last_wins(recs, "campaign_id", fr.file, issues), issues)
 
 
-def transform_posts(fr: FileRead) -> Transformed:
+def transform_posts(fr: FileFrame) -> Transformed:
     issues: list[dict] = []
     _file_notes(fr, issues)
     recs = []
@@ -139,7 +153,7 @@ def transform_posts(fr: FileRead) -> Transformed:
     return Transformed("posts", _last_wins(recs, "post_id", fr.file, issues), issues)
 
 
-def transform_comments(fr: FileRead) -> Transformed:
+def transform_comments(fr: FileFrame) -> Transformed:
     issues: list[dict] = []
     _file_notes(fr, issues)
     by_id: dict[str, dict] = {}
@@ -200,5 +214,5 @@ TRANSFORMS = {
 }
 
 
-def transform_delivery(files: dict[str, FileRead]) -> dict[str, Transformed]:
+def transform_delivery(files: dict[str, FileFrame]) -> dict[str, Transformed]:
     return {kind: TRANSFORMS[kind](fr) for kind, fr in files.items()}

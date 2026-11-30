@@ -1,7 +1,10 @@
-"""Read the CSV files of one delivery folder, whatever export tool produced them.
+"""Read the CSV files of one delivery folder into pandas DataFrames, whatever export tool made them.
 
-Only reading happens here: encoding, delimiter and column names are detected and mapped to
-canonical names. Values stay raw strings; cleaning is done in clean.py / transform.py.
+Only reading happens here: encoding, delimiter and column names are detected and columns are
+mapped to canonical names. Every value stays a raw string ("" for empty cells); cleaning is done
+in clean.py / transform.py. Each row keeps the line number where it starts in its file.
+
+Only comments.csv is mandatory; products, campaigns and posts are loaded when present.
 """
 from __future__ import annotations
 
@@ -11,9 +14,13 @@ import io
 from dataclasses import dataclass, field
 from pathlib import Path
 
-KINDS = ("products", "campaigns", "posts", "comments")
+import pandas as pd
 
-# canonical column -> accepted header names (lower-case, stripped)
+KINDS = ("products", "campaigns", "posts", "comments")
+MANDATORY_FILES = ("comments",)
+LINE_COL = "source_line"
+
+# canonical column -> accepted header names (lower-case, stripped), per file
 ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
     "products": {
         "product_id": ("product_id", "id"),
@@ -50,25 +57,25 @@ ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
         "edited_at": ("edited_at", "modified_on"),
     },
 }
-REQUIRED = {"products": ("product_id",), "campaigns": ("campaign_id",),
-            "posts": ("post_id",), "comments": ("comment_id", "comment_text")}
+REQUIRED_COLUMNS = {"products": ("product_id",), "campaigns": ("campaign_id",),
+                    "posts": ("post_id",), "comments": ("comment_id", "comment_text")}
 
 
 @dataclass
-class RawRow:
-    file: str
-    line: int                 # line number in the file (header is line 1)
-    values: dict[str, str]    # canonical column -> raw string
-
-
-@dataclass
-class FileRead:
+class FileFrame:
     kind: str
     file: str
-    rows: list[RawRow]
+    df: pd.DataFrame          # canonical columns as str ("" when empty) + source_line (int)
     encoding: str
     delimiter: str
     notes: list[tuple[str, str, str]] = field(default_factory=list)  # (issue_type, raw_value, action)
+
+
+@dataclass
+class Delivery:
+    folder: Path
+    files: dict[str, FileFrame]
+    fingerprint: str
 
 
 def _decode(raw: bytes) -> tuple[str, str]:
@@ -77,7 +84,7 @@ def _decode(raw: bytes) -> tuple[str, str]:
     try:
         return raw.decode("utf-8"), "utf-8"
     except UnicodeDecodeError:
-        return raw.decode("cp1252"), "cp1252"
+        return raw.decode("cp1252", errors="replace"), "cp1252"
 
 
 def _delimiter(text: str) -> str:
@@ -88,55 +95,73 @@ def _delimiter(text: str) -> str:
         return ","
 
 
-def read_file(path: Path, kind: str) -> FileRead:
-    text, encoding = _decode(path.read_bytes())
-    delim = _delimiter(text)
-    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delim)
-    header = [h.strip().lower() for h in next(reader, [])]
-    result = FileRead(kind, path.name, [], encoding, delim)
-    if encoding == "cp1252":
-        result.notes.append(("encoding_fallback", "cp1252", "file is not UTF-8; read as cp1252"))
-
+def _map_header(header: list[str], kind: str, file: str, notes: list) -> dict[int, str]:
     lookup = {alias: canon for canon, names in ALIASES[kind].items() for alias in names}
     mapping: dict[int, str] = {}
     for i, h in enumerate(header):
         canon = lookup.get(h)
         if canon is None:
-            result.notes.append(("unknown_column", h, "column ignored"))
+            notes.append(("unknown_column", h, "column ignored"))
         elif canon in mapping.values():
-            result.notes.append(("duplicate_column", h, "second column with same meaning ignored"))
+            notes.append(("duplicate_column", h, f"second column meaning {canon} ignored"))
         else:
             mapping[i] = canon
             if h != canon:
-                result.notes.append(("renamed_column", h, f"mapped to {canon}"))
-    missing = [c for c in REQUIRED[kind] if c not in mapping.values()]
-    if missing:
-        raise ValueError(f"{path}: required column(s) {missing} not found in header {header}")
+                notes.append(("renamed_column", h, f"mapped to {canon}"))
+    for canon in REQUIRED_COLUMNS[kind]:
+        if canon not in mapping.values():
+            raise ValueError(
+                f"{file}: required column '{canon}' is missing. Accepted names: "
+                f"{', '.join(ALIASES[kind][canon])}. Header found: {header}")
+    return mapping
 
+
+def read_file(path: Path, kind: str) -> FileFrame:
+    text, encoding = _decode(path.read_bytes())
+    delim = _delimiter(text)
+    notes: list[tuple[str, str, str]] = []
+    if encoding == "cp1252":
+        notes.append(("encoding_fallback", "cp1252", "file is not UTF-8; read as cp1252"))
+
+    # csv.reader does the parsing because it can tell where each record starts; a quoted
+    # comment may span several lines, which pd.read_csv cannot report.
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delim)
+    header = [h.strip().lower() for h in next(reader, [])]
+    mapping = _map_header(header, kind, path.name, notes)
+
+    columns = list(ALIASES[kind])
+    rows: list[list] = []
     start = reader.line_num + 1
     for cells in reader:
-        line, start = start, reader.line_num + 1  # a quoted text can span several lines
+        line, start = start, reader.line_num + 1
         if not any(c.strip() for c in cells):
-            continue  # blank line
-        values = {canon: (cells[i] if i < len(cells) else "") for i, canon in mapping.items()}
-        for canon in ALIASES[kind]:
-            values.setdefault(canon, "")
-        result.rows.append(RawRow(path.name, line, values))
-    return result
+            continue
+        values = dict.fromkeys(columns, "")
+        for i, canon in mapping.items():
+            if i < len(cells):
+                values[canon] = cells[i]
+        rows.append([values[c] for c in columns] + [line])
+
+    df = pd.DataFrame(rows, columns=columns + [LINE_COL])
+    df[columns] = df[columns].astype(str)
+    df[LINE_COL] = df[LINE_COL].astype("int64")
+    return FileFrame(kind, path.name, df, encoding, delim, notes)
 
 
-def read_delivery(folder: str | Path) -> tuple[dict[str, FileRead], str]:
-    """Read every known file in a delivery folder. Returns files by kind and a hash of their bytes."""
+def read_delivery(folder: str | Path) -> Delivery:
+    """Read every known CSV in a delivery folder. comments.csv must exist; the others are optional."""
     folder = Path(folder)
     if not folder.is_dir():
         raise FileNotFoundError(f"delivery folder not found: {folder}")
-    files: dict[str, FileRead] = {}
+    for kind in MANDATORY_FILES:
+        if not (folder / f"{kind}.csv").exists():
+            raise FileNotFoundError(f"{folder / f'{kind}.csv'} is required but missing")
+
+    files: dict[str, FileFrame] = {}
     digest = hashlib.sha256()
     for kind in KINDS:
         path = folder / f"{kind}.csv"
         if path.exists():
-            digest.update(path.read_bytes())
+            digest.update(path.name.encode() + b"\0" + path.read_bytes())
             files[kind] = read_file(path, kind)
-    if not files:
-        raise FileNotFoundError(f"no products/campaigns/posts/comments CSV in {folder}")
-    return files, digest.hexdigest()
+    return Delivery(folder, files, digest.hexdigest())

@@ -1,2 +1,3 @@
 SQLAlchemy>=2.0
+pandas>=2.0
 tzdata  # time zone data for zoneinfo on systems without it (Windows)
