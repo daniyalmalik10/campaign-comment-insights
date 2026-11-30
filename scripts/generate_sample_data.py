@@ -344,7 +344,7 @@ AUTHORS_SUFFIX = ["", "_", ".", "_x", "93", "_official", "1987", "_muc", "_hh", 
 
 
 @dataclass
-class Comment: # what this does is it holds one fictional comment with its true labels (topic, sentiment, side-effect flag), so the labelled sample and the edits in delivery 2 can be generated from it.
+class Comment:
     comment_id: str
     post_id: str
     author: str
@@ -363,7 +363,7 @@ class Comment: # what this does is it holds one fictional comment with its true 
 # Messy formatting helpers
 # --------------------------------------------------------------------------
 
-def mojibake(text: str) -> str: # what this does is it breaks a text on purpose the way a bad export does: UTF-8 bytes read as cp1252 ('ü' -> 'Ã¼').
+def mojibake(text: str) -> str:
     """Simulate UTF-8 bytes being decoded as cp1252 by an export tool."""
     try:
         return text.encode("utf-8").decode("cp1252")
@@ -371,7 +371,7 @@ def mojibake(text: str) -> str: # what this does is it breaks a text on purpose 
         return text.encode("utf-8").decode("latin-1")
 
 
-def messy_date(rng: random.Random, dt: datetime, with_time: bool = True, style: str | None = None) -> str: # what this does is it writes a date in one of several formats (ISO, German, US, Unix epoch), either picked at random or forced by 'style'.
+def messy_date(rng: random.Random, dt: datetime, with_time: bool = True, style: str | None = None) -> str:
     if style is None:
         if with_time:
             style = rng.choices(["iso_z", "iso_space", "german", "epoch", "us"], [50, 20, 18, 7, 5])[0]
@@ -392,7 +392,7 @@ def messy_date(rng: random.Random, dt: datetime, with_time: bool = True, style: 
     return dt.strftime(formats[style])
 
 
-def messy_count(rng: random.Random, n: int) -> str: # what this does is it writes a like/share count the way exports do: sometimes empty, 'N/A' or '-', big numbers shortened like '1.2k'.
+def messy_count(rng: random.Random, n: int) -> str:
     r = rng.random()
     if r < 0.03:
         return ""
@@ -403,7 +403,7 @@ def messy_count(rng: random.Random, n: int) -> str: # what this does is it write
     return str(n)
 
 
-def messy_money(rng: random.Random, eur: int, style: str | None = None) -> str: # what this does is it writes a budget in one of several formats: '18.000,00 €', '9800.0', '12,5k' or a plain number.
+def messy_money(rng: random.Random, eur: int, style: str | None = None) -> str:
     style = style or rng.choice(["de", "plain", "float", "k"])
     if style == "de":  # 18.000,00 €
         return f"{eur:,.2f} €".replace(",", "X").replace(".", ",").replace("X", ".")
@@ -414,7 +414,7 @@ def messy_money(rng: random.Random, eur: int, style: str | None = None) -> str: 
     return str(eur)
 
 
-def messy_text(rng: random.Random, text: str) -> str: # what this does is it adds export noise to a clean text: mojibake, HTML entities and <br>, extra spaces or a line break.
+def messy_text(rng: random.Random, text: str) -> str:
     """Add export noise to a clean text: mojibake, entities, line breaks, spaces."""
     r = rng.random()
     if r < 0.025:
@@ -433,12 +433,12 @@ def messy_text(rng: random.Random, text: str) -> str: # what this does is it add
 # Generators
 # --------------------------------------------------------------------------
 
-def nickname(rng: random.Random, product_id: str) -> str: # what this does is it picks how the commenter refers to the product (its name, lower-case, upper-case, 'das Zeug', 'es').
+def nickname(rng: random.Random, product_id: str) -> str:
     base = PRODUCT_NAMES[product_id]
     return rng.choice([base, base, base.lower(), "das Zeug", "es", base.upper()])
 
 
-def pick_template(rng: random.Random, product_id: str) -> T: # what this does is it picks a comment template for a product, weighted so every topic (effect, side effect, price, usage, other, spam) appears in a realistic share.
+def pick_template(rng: random.Random, product_id: str) -> T:
     bucket = rng.choices(
         ["effect", "generic", "side_effect", "price", "usage", "other", "spam"],
         [22, 8, 17, 11, 14, 21, 7],
@@ -455,7 +455,7 @@ def pick_template(rng: random.Random, product_id: str) -> T: # what this does is
     return rng.choice(pool)
 
 
-def render(rng: random.Random, template: T, product_id: str) -> str: # what this does is it fills a template with a product nickname and adds a random prefix/suffix so comments don't all look identical.
+def render(rng: random.Random, template: T, product_id: str) -> str:
     text, topic, *_ = template
     text = text.replace("{p}", nickname(rng, product_id))
     if topic != "spam" and len(text) > 3:
@@ -466,11 +466,11 @@ def render(rng: random.Random, template: T, product_id: str) -> str: # what this
     return text
 
 
-def author(rng: random.Random) -> str: # what this does is it makes up a random user handle like 'lea_muc42'.
+def author(rng: random.Random) -> str:
     return rng.choice(AUTHORS_FIRST) + rng.choice(AUTHORS_SUFFIX) + (str(rng.randint(1, 99)) if rng.random() < 0.3 else "")
 
 
-def make_posts(rng: random.Random, campaigns, start_index: int, per_campaign: tuple[int, int]): # what this does is it creates the posts for each campaign with a random publish time inside the campaign period, a caption, likes and shares.
+def make_posts(rng: random.Random, campaigns, start_index: int, per_campaign: tuple[int, int]):
     posts = []
     idx = start_index
     for cid, pid, _name, channel, start, end, _budget in campaigns:
@@ -492,7 +492,7 @@ def make_posts(rng: random.Random, campaigns, start_index: int, per_campaign: tu
     return posts, idx
 
 
-def make_comment(rng: random.Random, cid_num: int, post: dict, template: T | None = None) -> Comment: # what this does is it creates one comment on a post: picks a template, writes the text, and sets a creation time and like count.
+def make_comment(rng: random.Random, cid_num: int, post: dict, template: T | None = None) -> Comment:
     template = template or pick_template(rng, post["product_id"])
     created = post["published"] + timedelta(minutes=rng.randint(3, 60 * 24 * 14))
     return Comment(
@@ -509,7 +509,7 @@ def make_comment(rng: random.Random, cid_num: int, post: dict, template: T | Non
     )
 
 
-def write_csv(path: Path, header: list[str], rows: list[list], delimiter: str = ",", bom: bool = False): # what this does is it writes rows to a CSV file, with a chosen delimiter and optionally a UTF-8 BOM.
+def write_csv(path: Path, header: list[str], rows: list[list], delimiter: str = ",", bom: bool = False):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8-sig" if bom else "utf-8") as f:
         w = csv.writer(f, delimiter=delimiter, quoting=csv.QUOTE_MINIMAL)
@@ -517,7 +517,7 @@ def write_csv(path: Path, header: list[str], rows: list[list], delimiter: str = 
         w.writerows(rows)
 
 
-def product_rows() -> list[list]: # what this does is it returns the 3 product rows, with the deliberate whitespace and casing problems.
+def product_rows() -> list[list]:
     # product_id, product_name, active_ingredient, indication, brand_owner
     return [
         ["P001", "Calmeryn Night", "Doxylamine succinate", "Sleep aid", "Halvoria Pharma GmbH"],
@@ -526,7 +526,7 @@ def product_rows() -> list[list]: # what this does is it returns the 3 product r
     ]
 
 
-def campaign_rows(rng: random.Random, campaigns, force: bool = True) -> list[list]: # what this does is it turns campaigns into CSV rows with messy IDs, channel spellings, date formats and budgets (some forced so every variant appears).
+def campaign_rows(rng: random.Random, campaigns, force: bool = True) -> list[list]:
     """campaign_id, product_id, name, channel, start, end, budget (canonical order)."""
     rows = []
     for i, (cid, pid, name, channel, start, end, budget) in enumerate(campaigns):
@@ -547,7 +547,7 @@ def campaign_rows(rng: random.Random, campaigns, force: bool = True) -> list[lis
     return rows
 
 
-def post_rows(rng: random.Random, posts, force: bool = True) -> list[list]: # what this does is it turns posts into CSV rows with messy IDs, channel spellings, dates, captions and counts.
+def post_rows(rng: random.Random, posts, force: bool = True) -> list[list]:
     """post_id, campaign_id, channel, published, caption, likes, shares (canonical order)."""
     rows = []
     styles = ["iso_z", "iso_space", "german", "us", "epoch"]
@@ -564,7 +564,7 @@ def post_rows(rng: random.Random, posts, force: bool = True) -> list[list]: # wh
     return rows
 
 
-def comment_row(rng: random.Random, c: Comment, text: str | None = None) -> list: # what this does is it turns a comment into a CSV row with a messy post reference, text, date and like count.
+def comment_row(rng: random.Random, c: Comment, text: str | None = None) -> list:
     """comment_id, post_id, author, text, created, likes, edited_at (canonical order)."""
     post_ref = c.post_id
     r = rng.random()
@@ -603,7 +603,7 @@ REMOVE_SIDE_EFFECT = [
 FOLLOW_UPS = [" (nach 2 Wochen immer noch so)", " Edit: Rechtschreibung", " – update: still the same"]
 
 
-def apply_edit(rng: random.Random, c: Comment, kind: str) -> tuple[str, str, str, bool]: # what this does is it creates the edited version of a comment for delivery 2: adds a side effect, removes one, changes only whitespace, fixes a typo or adds a follow-up. Returns the new text and new labels.
+def apply_edit(rng: random.Random, c: Comment, kind: str) -> tuple[str, str, str, bool]:
     """Return (new_text, topic, sentiment, flag) for one edit kind."""
     if kind == "adds_side_effect":
         return c.text + rng.choice(ADD_SIDE_EFFECT), "side_effect", "negative", True
@@ -622,7 +622,7 @@ def apply_edit(rng: random.Random, c: Comment, kind: str) -> tuple[str, str, str
 # Main
 # --------------------------------------------------------------------------
 
-def main() -> None: # what this does is it generates everything: delivery 1, the labelled sample and delivery 2, and prints a short summary.
+def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default="data", help="output folder (default: data)")
     ap.add_argument("--seed", type=int, default=42)

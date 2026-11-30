@@ -13,19 +13,19 @@ from . import clean as C
 from .extract import LINE_COL, FileFrame
 
 
-class _Row(NamedTuple): # what this does is it represents one raw row of a file: the line number where it starts and its values by standard column name.
+class _Row(NamedTuple):
     line: int                # line in the source file where the row starts
     values: dict[str, str]   # canonical column -> raw string
 
 
 @dataclass
-class Transformed: # what this does is it holds the clean records of one file and the list of cleaning decisions (issues) made for them.
+class Transformed:
     kind: str
     records: list[dict]
     issues: list[dict] = field(default_factory=list)
 
 
-def _issue(issues: list[dict], row: _Row | None, file: str, record_id, column, issue, raw) -> None: # what this does is it adds one entry to the issue list (file, line, record, column, what was wrong and what we did). Does nothing when there is no issue.
+def _issue(issues: list[dict], row: _Row | None, file: str, record_id, column, issue, raw) -> None:
     if issue is None:
         return
     issue_type, action = issue
@@ -36,7 +36,7 @@ def _issue(issues: list[dict], row: _Row | None, file: str, record_id, column, i
     })
 
 
-def _rows(fr: FileFrame) -> list[_Row]: # what this does is it turns the DataFrame of a file into a list of _Row objects (line number + values).
+def _rows(fr: FileFrame) -> list[_Row]:
     out = []
     for rec in fr.df.to_dict("records"):
         line = int(rec.pop(LINE_COL))
@@ -44,7 +44,7 @@ def _rows(fr: FileFrame) -> list[_Row]: # what this does is it turns the DataFra
     return out
 
 
-def _drop_exact_duplicates(fr: FileFrame, issues: list[dict], id_col: str) -> list[_Row]: # what this does is it removes rows that are exact copies of an earlier row in the same file and logs each one.
+def _drop_exact_duplicates(fr: FileFrame, issues: list[dict], id_col: str) -> list[_Row]:
     seen: set[tuple] = set()
     out = []
     for row in _rows(fr):
@@ -58,7 +58,7 @@ def _drop_exact_duplicates(fr: FileFrame, issues: list[dict], id_col: str) -> li
     return out
 
 
-def _last_wins(records: list[tuple[_Row, dict]], key: str, file: str, issues: list[dict]) -> list[dict]: # what this does is it keeps one record per ID for products, campaigns and posts. If an ID appears twice with different values, the later row wins and it is logged.
+def _last_wins(records: list[tuple[_Row, dict]], key: str, file: str, issues: list[dict]) -> list[dict]:
     by_id: dict[str, dict] = {}
     for row, rec in records:
         if rec[key] in by_id:
@@ -67,26 +67,26 @@ def _last_wins(records: list[tuple[_Row, dict]], key: str, file: str, issues: li
     return list(by_id.values())
 
 
-def _file_notes(fr: FileFrame, issues: list[dict]) -> None: # what this does is it copies the file-level notes from extract (renamed columns, unknown columns, encoding fallback) into the issue list.
+def _file_notes(fr: FileFrame, issues: list[dict]) -> None:
     for issue_type, raw, action in fr.notes:
         _issue(issues, None, fr.file, None, None, (issue_type, action), raw)
 
 
-def _id(row, fr, issues, col, kind): # what this does is it cleans the ID in one column of a row and logs the change if the ID had to be normalised.
+def _id(row, fr, issues, col, kind):
     raw = row.values.get(col, "")
     value, issue = C.clean_id(raw, kind)
     _issue(issues, row, fr.file, value or raw, col, issue, raw)
     return value
 
 
-def _field(row, fr, issues, record_id, col, fn, *args): # what this does is it cleans one column of a row with the given cleaning function and logs the issue it returns, if any.
+def _field(row, fr, issues, record_id, col, fn, *args):
     raw = row.values.get(col, "")
     value, issue = fn(raw, *args)
     _issue(issues, row, fr.file, record_id, col, issue, raw)
     return value
 
 
-def transform_products(fr: FileFrame) -> Transformed: # what this does is it cleans products.csv: IDs, names and ingredients, drops duplicates and returns one record per product.
+def transform_products(fr: FileFrame) -> Transformed:
     issues: list[dict] = []
     _file_notes(fr, issues)
     recs = []
@@ -104,7 +104,7 @@ def transform_products(fr: FileFrame) -> Transformed: # what this does is it cle
     return Transformed("products", _last_wins(recs, "product_id", fr.file, issues), issues)
 
 
-def transform_campaigns(fr: FileFrame) -> Transformed: # what this does is it cleans campaigns.csv: IDs, product references, channel, start/end dates and budget, and returns one record per campaign.
+def transform_campaigns(fr: FileFrame) -> Transformed:
     issues: list[dict] = []
     _file_notes(fr, issues)
     recs = []
@@ -127,7 +127,7 @@ def transform_campaigns(fr: FileFrame) -> Transformed: # what this does is it cl
     return Transformed("campaigns", _last_wins(recs, "campaign_id", fr.file, issues), issues)
 
 
-def transform_posts(fr: FileFrame) -> Transformed: # what this does is it cleans posts.csv: IDs, campaign references, channel, publish time, caption and like/share counts, and returns one record per post.
+def transform_posts(fr: FileFrame) -> Transformed:
     issues: list[dict] = []
     _file_notes(fr, issues)
     recs = []
@@ -153,7 +153,7 @@ def transform_posts(fr: FileFrame) -> Transformed: # what this does is it cleans
     return Transformed("posts", _last_wins(recs, "post_id", fr.file, issues), issues)
 
 
-def transform_comments(fr: FileFrame) -> Transformed: # what this does is it cleans comments.csv: IDs, post reference, dates, likes and the comment text (plus its hash). If a comment appears twice it keeps the newest text and the highest like count.
+def transform_comments(fr: FileFrame) -> Transformed:
     issues: list[dict] = []
     _file_notes(fr, issues)
     by_id: dict[str, dict] = {}
@@ -202,7 +202,7 @@ def transform_comments(fr: FileFrame) -> Transformed: # what this does is it cle
     return Transformed("comments", list(by_id.values()), issues)
 
 
-def _ts(dt: datetime | None) -> float: # what this does is it turns a datetime into a number for comparing; an empty date counts as the oldest possible.
+def _ts(dt: datetime | None) -> float:
     return dt.timestamp() if dt else float("-inf")
 
 
@@ -214,5 +214,5 @@ TRANSFORMS = {
 }
 
 
-def transform_delivery(files: dict[str, FileFrame]) -> dict[str, Transformed]: # what this does is it runs the right transform function for every file in the delivery.
+def transform_delivery(files: dict[str, FileFrame]) -> dict[str, Transformed]:
     return {kind: TRANSFORMS[kind](fr) for kind, fr in files.items()}

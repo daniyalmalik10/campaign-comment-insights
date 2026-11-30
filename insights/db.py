@@ -133,21 +133,21 @@ data_quality_issues = Table(
 )
 
 
-def get_engine(url: str | None = None) -> Engine: # what this does is it creates the database connection from DATABASE_URL (SQLite by default) and, for SQLite, switches on foreign key checks.
+def get_engine(url: str | None = None) -> Engine:
     url = url or os.environ.get("DATABASE_URL", DEFAULT_URL)
     engine = create_engine(url, future=True)
     if engine.dialect.name == "sqlite":
         @event.listens_for(engine, "connect")
-        def _fk_on(dbapi_conn, _record): # what this does is it runs on every new SQLite connection and turns on foreign key checks, which SQLite ignores unless asked.
+        def _fk_on(dbapi_conn, _record):  # SQLite ignores foreign keys unless asked
             dbapi_conn.execute("PRAGMA foreign_keys=ON")
     return engine
 
 
-def init_db(engine: Engine) -> None: # what this does is it creates all tables that don't exist yet. Existing tables and data are left alone.
+def init_db(engine: Engine) -> None:
     metadata.create_all(engine)
 
 
-def _dialect_insert(conn: Connection): # what this does is it returns the INSERT construct of the database in use (SQLite or PostgreSQL), because only those support the ON CONFLICT upsert.
+def _dialect_insert(conn: Connection):
     name = conn.dialect.name
     if name == "sqlite":
         from sqlalchemy.dialects.sqlite import insert
@@ -159,7 +159,7 @@ def _dialect_insert(conn: Connection): # what this does is it returns the INSERT
 
 
 def upsert(conn: Connection, table: Table, rows: Iterable[dict], keys: list[str],
-           keep_existing_when_null: bool = True) -> None: # what this does is it inserts rows, or updates them when the primary key already exists. By default an empty value in the new row never overwrites a value we already have.
+           keep_existing_when_null: bool = True) -> None:
     """Insert rows, or update them when the key exists.
 
     With keep_existing_when_null, a NULL in the new row never overwrites a known value

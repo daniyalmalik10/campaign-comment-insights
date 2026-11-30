@@ -24,12 +24,12 @@ from .transform import Transformed, transform_delivery
 CHUNK = 900  # stay below the SQLite bound-parameter limit
 
 
-def _chunks(items: list, n: int = CHUNK): # what this does is it splits a long list into pieces of at most 900, so SQL 'IN (...)' queries stay below the database's parameter limit.
+def _chunks(items: list, n: int = CHUNK):
     for i in range(0, len(items), n):
         yield items[i:i + n]
 
 
-def _register_delivery(conn: Connection, folder: Path, files_hash: str, row_counts: dict) -> int: # what this does is it records the delivery in the deliveries table, or reuses its row on a re-run. On a re-run it also deletes that delivery's old issue log, so the log is not duplicated.
+def _register_delivery(conn: Connection, folder: Path, files_hash: str, row_counts: dict) -> int:
     now = datetime.now(timezone.utc)
     name = folder.resolve().name
     t = db.deliveries
@@ -46,11 +46,11 @@ def _register_delivery(conn: Connection, folder: Path, files_hash: str, row_coun
     return existing
 
 
-def _existing_ids(conn: Connection, column) -> set[str]: # what this does is it returns all IDs already stored in the given column, e.g. every post_id in posts.
+def _existing_ids(conn: Connection, column) -> set[str]:
     return set(conn.execute(select(column)).scalars())
 
 
-def _check_parent(records: list[dict], fk: str, known: set[str], file: str, issues: list[dict], id_col: str) -> None: # what this does is it checks that every reference (campaign -> product, post -> campaign) points to a record we have. Unknown references are set to empty and logged.
+def _check_parent(records: list[dict], fk: str, known: set[str], file: str, issues: list[dict], id_col: str) -> None:
     for r in records:
         if r[fk] is not None and r[fk] not in known:
             issues.append({"file": file, "row_number": None, "record_id": r[id_col], "column_name": fk,
@@ -59,7 +59,7 @@ def _check_parent(records: list[dict], fk: str, known: set[str], file: str, issu
             r[fk] = None
 
 
-def _upsert_master(conn: Connection, tr: Transformed | None, table, key: str, delivery_id: int) -> dict: # what this does is it inserts or updates products, campaigns or posts and counts how many were new and how many already existed.
+def _upsert_master(conn: Connection, tr: Transformed | None, table, key: str, delivery_id: int) -> dict:
     if tr is None:
         return {}
     before = _existing_ids(conn, table.c[key])
@@ -69,7 +69,7 @@ def _upsert_master(conn: Connection, tr: Transformed | None, table, key: str, de
     return {"inserted": len(ids - before), "updated": len(ids & before)}
 
 
-def _load_comments(conn: Connection, tr: Transformed, delivery_id: int, issues: list[dict]) -> Counter: # what this does is it decides for each comment whether it is new, unchanged, changed or stale (older than what we have), saves new text versions, updates likes and dates, and links it to its post if that post exists.
+def _load_comments(conn: Connection, tr: Transformed, delivery_id: int, issues: list[dict]) -> Counter:
     stats: Counter = Counter()
     c, v = db.comments, db.comment_versions
     now = datetime.now(timezone.utc)
@@ -82,7 +82,7 @@ def _load_comments(conn: Connection, tr: Transformed, delivery_id: int, issues: 
         for row in conn.execute(select(c).where(c.c.comment_id.in_(chunk))).mappings():
             existing[row["comment_id"]] = dict(row)
 
-    def log(rec, issue_type, action, raw=None, column="comment_text"): # what this does is it adds a comment-level issue (e.g. orphan post, stale text) to the issue list.
+    def log(rec, issue_type, action, raw=None, column="comment_text"):
         issues.append({"file": file, "row_number": rec["line"], "record_id": rec["comment_id"],
                        "column_name": column, "issue_type": issue_type, "raw_value": raw, "action": action})
 
@@ -156,19 +156,19 @@ def _load_comments(conn: Connection, tr: Transformed, delivery_id: int, issues: 
     return stats
 
 
-def _orphan_ids(conn: Connection) -> set[str]: # what this does is it returns the IDs of all comments that are not linked to a post yet.
+def _orphan_ids(conn: Connection) -> set[str]:
     c = db.comments
     return set(conn.execute(select(c.c.comment_id).where(c.c.post_id.is_(None))).scalars())
 
 
-def _relink_orphans(conn: Connection) -> int: # what this does is it links comments to their post once that post has arrived in a later delivery.
+def _relink_orphans(conn: Connection) -> int:
     c = db.comments
     stmt = c.update().where(and_(c.c.post_id.is_(None), c.c.post_ref.in_(select(db.posts.c.post_id)))) \
         .values(post_id=c.c.post_ref)
     return conn.execute(stmt).rowcount or 0
 
 
-def load_delivery(engine: Engine, folder: str | Path) -> dict: # what this does is it runs the main load step: it reads and cleans one delivery folder and writes everything to the database in one transaction, then returns the statistics.
+def load_delivery(engine: Engine, folder: str | Path) -> dict:
     """Extract, transform and load one delivery folder in a single transaction. Returns stats."""
     folder = Path(folder)
     delivery = read_delivery(folder)

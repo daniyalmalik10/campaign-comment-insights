@@ -30,7 +30,7 @@ ID_FORMATS = {           # kind -> (prefix, digits, separator)
 _ID_RE = re.compile(r"^([A-Za-z]*)[-_ ]?0*(\d+)$")
 
 
-def clean_id(value: str | None, kind: str) -> tuple[str | None, Issue]: # what this does is it takes a value and a kind of ID (like product, campaign, post, comment) and cleans up the ID to a standard format. For example, it will take ' pst-0012 ', 'PST-12', 'p001', 'cmp-003' and convert them all to 'PST-0012', 'P001', 'CMP-003'. It also returns an issue if the ID was not in the expected format or if it was normalised.
+def clean_id(value: str | None, kind: str) -> tuple[str | None, Issue]:
     """' pst-0012 ', 'PST-12', 'p001', 'cmp-003' -> 'PST-0012', 'P001', 'CMP-003'."""
     if value is None or not value.strip():
         return None, ("missing_id", "no ID")
@@ -51,7 +51,7 @@ _GERMAN = ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y")
 _US = ("%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %I:%M %p", "%m/%d/%Y %H:%M:%S", "%m/%d/%Y %H:%M", "%m/%d/%Y")
 
 
-def _try(formats, s): # what this does is it tries each date format in the list on the string and returns the first datetime that fits, or None if none of them fit.
+def _try(formats, s):
     for f in formats:
         try:
             return datetime.strptime(s, f)
@@ -60,14 +60,14 @@ def _try(formats, s): # what this does is it tries each date format in the list 
     return None
 
 
-def as_utc(dt: datetime | None) -> datetime | None: # what this does is it takes a datetime object and converts it to an aware UTC datetime. If the input datetime is naive (i.e., it has no timezone information), it assumes that it is in UTC and adds the UTC timezone information. If the input datetime is already aware, it converts it to UTC. If the input is None, it returns None.
+def as_utc(dt: datetime | None) -> datetime | None:
     """Aware UTC datetime. Naive values read back from the database are UTC already."""
     if dt is None:
         return None
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
-def parse_datetime(value: str | None) -> tuple[datetime | None, Issue]: # what this does is it takes a string value and tries to parse it into a datetime object. It supports various formats, including ISO format, German format (dd.mm.yyyy), US format (mm/dd/yyyy), and Unix epoch timestamps. It also handles missing or unparseable values by returning None and an appropriate issue. The function returns a tuple containing the parsed datetime (or None) and an issue describing any transformations or problems encountered during parsing.
+def parse_datetime(value: str | None) -> tuple[datetime | None, Issue]:
     """ISO (with Z / space / date only), German dd.mm.yyyy, US mm/dd/yyyy, Unix epoch -> aware UTC.
 
     Timestamps without a time zone are read as Europe/Berlin.
@@ -96,7 +96,7 @@ def parse_datetime(value: str | None) -> tuple[datetime | None, Issue]: # what t
     return dt.astimezone(timezone.utc), issue
 
 
-def parse_date(value: str | None) -> tuple[date | None, Issue]: # what this does is it takes a string value and tries to parse it into a date object. It supports various formats, including ISO format, German format (dd.mm.yyyy), US format (mm/dd/yyyy), and Unix epoch timestamps. It also handles missing or unparseable values by returning None and an appropriate issue. The function returns a tuple containing the parsed date (or None) and an issue describing any transformations or problems encountered during parsing.
+def parse_date(value: str | None) -> tuple[date | None, Issue]:
     """Date-only fields (campaign start/end). Same formats as parse_datetime."""
     s = (value or "").strip()
     if re.fullmatch(r"\d{9,10}", s):
@@ -111,7 +111,7 @@ def parse_date(value: str | None) -> tuple[date | None, Issue]: # what this does
 
 # ---------------------------------------------------------------- numbers
 
-def parse_count(value: str | None) -> tuple[int | None, Issue]: # what this does is it takes a string value and tries to parse it into an integer count. It supports various formats, including plain integers, shortened formats with 'k' or 'M' suffixes (e.g., '1.2k' -> 1200), and handles missing or unparseable values by returning None and an appropriate issue. The function returns a tuple containing the parsed count (or None) and an issue describing any transformations or problems encountered during parsing.
+def parse_count(value: str | None) -> tuple[int | None, Issue]:
     """'123' -> 123, '1.2k' -> 1200, '' / 'N/A' / 'null' / '-' -> None."""
     s = (value or "").strip()
     if s.lower() in NULL_TOKENS:
@@ -128,7 +128,7 @@ def parse_count(value: str | None) -> tuple[int | None, Issue]: # what this does
         return None, ("unparseable_count", "could not parse, stored as unknown")
 
 
-def parse_money(value: str | None) -> tuple[Decimal | None, Issue]: # what this does is it takes a string value and tries to parse it into a Decimal representing a monetary amount. It supports various formats, including European formats with commas as decimal separators, shortened formats with 'k' suffixes (e.g., '12,5k' -> 12500), and handles missing or unparseable values by returning None and an appropriate issue. The function returns a tuple containing the parsed amount (or None) and an issue describing any transformations or problems encountered during parsing.
+def parse_money(value: str | None) -> tuple[Decimal | None, Issue]:
     """'18.000,00 €' -> 18000.00, '12,5k' -> 12500, '9800.0' -> 9800, '6500' -> 6500."""
     s = (value or "").strip()
     if s.lower() in NULL_TOKENS:
@@ -162,7 +162,7 @@ CHANNELS = {"instagram": "Instagram", "insta": "Instagram", "ig": "Instagram",
             "tiktok": "TikTok"}
 
 
-def clean_channel(value: str | None) -> tuple[str | None, Issue]: # what this does is it maps every spelling of a channel (IG, Insta, instagram, FB, Tik Tok ...) to one standard name: Instagram, Facebook or TikTok. Unknown channels are kept as delivered and reported as an issue.
+def clean_channel(value: str | None) -> tuple[str | None, Issue]:
     s = (value or "").strip()
     if not s:
         return None, None
@@ -173,7 +173,7 @@ def clean_channel(value: str | None) -> tuple[str | None, Issue]: # what this do
     return canonical, None if canonical == value else ("channel_spelling", f"'{s}' -> {canonical}")
 
 
-def clean_name(value: str | None, capitalise_first: bool = False) -> tuple[str | None, Issue]: # what this does is it tidies a name: removes extra spaces and turns ALL-CAPS names into Title case ('DERMOLYX' -> 'Dermolyx'). It can also capitalise the first letter ('omeprazole' -> 'Omeprazole').
+def clean_name(value: str | None, capitalise_first: bool = False) -> tuple[str | None, Issue]:
     """Trim and collapse spaces; ALL-CAPS names become Title case ('DERMOLYX' -> 'Dermolyx')."""
     if value is None:
         return None, None
@@ -194,7 +194,7 @@ _BR = re.compile(r"<br\s*/?>", re.I)
 EMPTY_TEXTS = {"", "[deleted]", "[removed]"}
 
 
-def fix_mojibake(text: str) -> str: # what this does is it repairs text where UTF-8 bytes were wrongly read as cp1252/latin-1 ('gÃ¼nstiger' -> 'günstiger'). It only keeps the repair if it really removes the broken characters.
+def fix_mojibake(text: str) -> str:
     """Undo UTF-8 bytes that were decoded as cp1252/latin-1 ('gÃ¼nstiger' -> 'günstiger')."""
     if not _MOJIBAKE.search(text):
         return text
@@ -209,7 +209,7 @@ def fix_mojibake(text: str) -> str: # what this does is it repairs text where UT
     return best
 
 
-def clean_text(value: str | None) -> tuple[str, list[tuple[str, str]]]: # what this does is it produces the clean version of a comment or caption: repairs mojibake, decodes HTML entities, replaces <br> with a space and collapses all whitespace. It returns the clean text and the list of fixes it made.
+def clean_text(value: str | None) -> tuple[str, list[tuple[str, str]]]:
     """Normalised text plus every fix applied. The result is what gets hashed and classified."""
     s = value or ""
     issues: list[tuple[str, str]] = []
@@ -228,11 +228,11 @@ def clean_text(value: str | None) -> tuple[str, list[tuple[str, str]]]: # what t
     return collapsed, issues
 
 
-def text_hash(clean: str) -> str: # what this does is it turns the clean text into a SHA-256 fingerprint. Two comments with the same clean text get the same hash, so the LLM only has to classify that text once.
+def text_hash(clean: str) -> str:
     return hashlib.sha256(clean.encode("utf-8")).hexdigest()
 
 
-def is_empty_text(clean: str) -> bool: # what this does is it returns True for comments with no real content: empty, '[deleted]' or '[removed]'.
+def is_empty_text(clean: str) -> bool:
     return clean.lower() in EMPTY_TEXTS
 
 
@@ -240,7 +240,7 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE = re.compile(r"(?<![\w@])(?:\+|0)\d[\d \-/()]{5,}\d")
 
 
-def mask_pii(text: str) -> str: # what this does is it replaces e-mail addresses and phone numbers in a text with [email] and [phone], so personal data is not sent to the LLM or shown in the report.
+def mask_pii(text: str) -> str:
     """Replace e-mail addresses and phone numbers (7+ digits) before text leaves the database."""
     text = _EMAIL.sub("[email]", text)
     return _PHONE.sub(lambda m: "[phone]" if sum(c.isdigit() for c in m.group()) >= 7 else m.group(), text)
