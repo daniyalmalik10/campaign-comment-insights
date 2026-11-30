@@ -6,7 +6,7 @@ comments are labelled by rule without a call.
 
 Providers (one interface, see Provider):
   gemini     default. Google Gemini on the free tier via REST; model GEMINI_MODEL (default
-             gemini-2.5-flash), key GEMINI_API_KEY, at most GEMINI_RPM requests per minute (default 8).
+             gemini-3.5-flash), key GEMINI_API_KEY, at most GEMINI_RPM requests per minute (default 8).
              When the daily quota is used up, calling stops at once.
   anthropic  optional. Claude via the official SDK; model LLM_MODEL (default claude-opus-5-5).
   offline    keyword rules, no API key; for tests and demos. Its labels are replaced on the next run
@@ -200,7 +200,7 @@ class AnthropicProvider:
 # ---------------------------------------------------------------- Gemini (free tier, REST)
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-GEMINI_DEFAULT_MODEL = "gemini-2.5-flash"
+GEMINI_DEFAULT_MODEL = "gemini-3.5-flash"   # 2.5-flash is closed to new keys
 GEMINI_DEFAULT_RPM = 8                 # below the usual free-tier Flash limit of 10 requests/minute
 GEMINI_MAX_OUTPUT_TOKENS = 16384
 GEMINI_TIMEOUT = 120

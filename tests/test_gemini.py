@@ -98,7 +98,7 @@ class FakeTime:
 
 def gemini(session, rpm=600, fake_time=None, **kw):
     t = fake_time or FakeTime()
-    return GeminiProvider(session=session, api_key=KEY, model="gemini-2.5-flash", rpm=rpm, prompt="PROMPT",
+    return GeminiProvider(session=session, api_key=KEY, model="gemini-3.5-flash", rpm=rpm, prompt="PROMPT",
                           sleep=t.sleep, clock=t.clock, **kw)
 
 
@@ -109,7 +109,7 @@ def test_request_shape_key_only_in_header(engine, load):
     session = FakeSession(ok_all)
     run(engine, gemini(session))
     (call,) = session.calls
-    assert call["url"] == "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    assert call["url"] == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"
     assert KEY not in call["url"] and call["headers"]["x-goog-api-key"] == KEY
     body = call["body"]
     assert KEY not in json.dumps(body)
