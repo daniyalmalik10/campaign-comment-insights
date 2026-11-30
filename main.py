@@ -7,7 +7,9 @@ from __future__ import annotations
 import argparse
 import sys
 
-from insights import db, openfda
+from dotenv import load_dotenv
+
+from insights import classify, db, openfda
 from insights.load import load_delivery
 
 
@@ -55,9 +57,26 @@ def print_openfda(results: list[dict]) -> None:
         print(f"  {r['ingredient']:{width}}  {detail}")
 
 
+def print_classification(provider, stats: dict) -> None:
+    model = f" ({provider.model})" if getattr(provider, "model", None) else ""
+    print(f"Classification with {provider.name}{model}")
+    if not stats.get("pending") and not stats.get("rule"):
+        print("  nothing new: every text is already classified, no LLM call made")
+        return
+    print(f"  texts sent: {stats.get('sent', 0)} in {stats.get('batches', 0)} batches; "
+          f"empty/deleted labelled by rule: {stats.get('rule', 0)}")
+    print(f"  ok: {stats.get('ok', 0)}, failed (flagged, retried next run): {stats.get('failed', 0)}")
+    print(f"  flagged as possible side effect: {stats.get('flagged', 0)} "
+          f"(added by the safety net: {stats.get('safety_added', 0)})")
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Load one delivery folder into the database.")
+    load_dotenv()  # .env next to main.py / in the working directory; real env vars win
+    ap = argparse.ArgumentParser(description="Load one delivery folder into the database and analyse it.")
     ap.add_argument("folder", help="delivery folder with products/campaigns/posts/comments CSV files")
+    ap.add_argument("--llm", choices=["anthropic", "offline"], default=None,
+                    help="classification provider (default: LLM_PROVIDER or anthropic); "
+                         "offline = keyword rules, no API key")
     args = ap.parse_args(argv)
 
     engine = db.get_engine()
@@ -75,6 +94,15 @@ def main(argv: list[str] | None = None) -> int:
         print_openfda(openfda.refresh(engine))
     except Exception as e:  # noqa: BLE001 - enrichment is optional for the load
         print(f"openFDA enrichment skipped: {type(e).__name__}: {e}", file=sys.stderr)
+
+    try:
+        provider = classify.make_provider(args.llm)
+        print_classification(provider, classify.run(engine, provider))
+    except classify.ConfigError as e:
+        print(f"classification stopped: {e}", file=sys.stderr)
+        print("set ANTHROPIC_API_KEY in .env (see .env.example) or run with --llm offline; "
+              "the delivery itself was loaded", file=sys.stderr)
+        return 2
     return 0
 
 
