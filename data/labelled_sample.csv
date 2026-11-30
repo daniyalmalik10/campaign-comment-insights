@@ -1,0 +1,21 @@
+comment_id,comment_text,topic,sentiment,side_effect_flag
+CMT-001946,"Ok so Sodbrennen ist nach 30 Minuten weg, super lg",effect,positive,false
+CMT-001074,"Kurz ein leichtes Brennen, dann super. Trotzdem 5 Sterne (sorry für die Rechtschreibung)",side_effect,positive,true
+CMT-000087,"Keine Nebenwirkungen, außer dass ich morgens total müde bin",side_effect,neutral,true
+CMT-002434,"Kribbeln in den Händen, kann das von gastrelle kommen? xD",side_effect,negative,true
+CMT-001929,Hab aus Versehen 3 Tabletten genommen und war den ganzen Tag weg 💯,side_effect,negative,true
+CMT-000712,Ehrlich gesagt: Mein Sohn (4) hat danach rote Flecken bekommen lg,side_effect,negative,true
+CMT-000865,Hat bei meinem Ekzem gar nichts gemacht 🙂,effect,negative,false
+CMT-001807,Schon wieder Werbung in meinem Feed...,other,negative,false
+CMT-002978,"Ok so Got a red itchy rash where I applied it, worse than before",side_effect,negative,true
+CMT-000739,Nach dem Absetzen kam das Sodbrennen doppelt so schlimm zurück,side_effect,negative,true
+CMT-002424,"Ok so Meine Oma hat davon Herzrasen bekommen, sie nimmt es nicht mehr 🙏",side_effect,negative,true
+CMT-001629,Hot singles in your area 👉 www.d4ting-n0w.biz,spam,neutral,false
+CMT-001419,"Ehrlich gesagt: Keine Nebenwirkungen bei mir, alles gut 😊 🙏",effect,positive,false
+CMT-002636,"Wirkt super, nur am nächsten Morgen bin ich total benommen 😅 🙏",side_effect,positive,true
+CMT-001183,Ok so Gibt's das auch in größeren Packungen?,price_availability,neutral,false
+CMT-002312,Gewinnspiel!! Klick hier: bit.ly/xxgewinn,spam,neutral,false
+CMT-002523,Wie lange darf man das am Stück benutzen?,usage_question,neutral,false
+CMT-003004,👍,other,positive,false
+CMT-000302,"Seit Wochen überall ausverkauft, was ist los? 🙂",price_availability,negative,false
+CMT-002582,Hmm. Kann man das mit Alkohol nehmen?,usage_question,neutral,false

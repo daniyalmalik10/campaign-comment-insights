@@ -1,0 +1,9 @@
+campaign_id,product_id,campaign_name,channel,start_date,end_date,budget_eur
+CMP-001,P001,Endlich durchschlafen,IG,2026-01-12,28.02.2026,"18.000,00 €"
+CMP-002,p001,Sleep Better Week,FB,02.03.2026,03/09/2026,6500
+cmp-003,P001,#Schlafroutine,TIKTOK,04/01/2026,1778803200,"12,5k"
+CMP-004,P002,Feuer im Bauch? Nicht mehr.,Facebook ,1768867200,2026-03-20,15000.0
+CMP-005,P002,Weihnachtsessen ohne Sodbrennen,Insta,2025-12-01,31.12.2025,9800.0
+CMP-006,P003,Kratzfrei durch den Winter,instagram,05.01.2026,02/15/2026,"14.000,00 €"
+CMP-007,P003,Skin Calm Challenge,Tik Tok,02/20/2026,1775779200,21000
+CMP-008,P003,Ekzem-Fakten,Facebook,1773532800,2026-04-30,"7.500,00 €"
