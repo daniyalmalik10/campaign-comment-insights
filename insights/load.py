@@ -19,7 +19,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import db
 from .clean import as_utc
 from .extract import read_delivery
-from .transform import Transformed, transform_delivery
+from .transform import Issue, Transformed, all_issues, transform_delivery
 
 CHUNK = 900  # stay below the SQLite bound-parameter limit
 
@@ -50,12 +50,11 @@ def _existing_ids(conn: Connection, column) -> set[str]:
     return set(conn.execute(select(column)).scalars())
 
 
-def _check_parent(records: list[dict], fk: str, known: set[str], file: str, issues: list[dict], id_col: str) -> None:
-    for r in records:
+def _check_parent(tr: Transformed, fk: str, known: set[str], file: str, issues: list[Issue], id_col: str) -> None:
+    for r in tr.records:
         if r[fk] is not None and r[fk] not in known:
-            issues.append({"file": file, "row_number": None, "record_id": r[id_col], "column_name": fk,
-                           "issue_type": f"unknown_{fk.removesuffix('_id')}",
-                           "raw_value": r[fk], "action": "reference not found; stored as empty"})
+            issues.append(Issue(tr.kind, r[id_col], None, f"unknown_{fk.removesuffix('_id')}",
+                                "reference not found; stored as empty", fk, r[fk], file))
             r[fk] = None
 
 
@@ -69,12 +68,11 @@ def _upsert_master(conn: Connection, tr: Transformed | None, table, key: str, de
     return {"inserted": len(ids - before), "updated": len(ids & before)}
 
 
-def _load_comments(conn: Connection, tr: Transformed, delivery_id: int, issues: list[dict]) -> Counter:
+def _load_comments(conn: Connection, tr: Transformed, file: str, delivery_id: int, issues: list[Issue]) -> Counter:
     stats: Counter = Counter()
     c, v = db.comments, db.comment_versions
     now = datetime.now(timezone.utc)
     known_posts = _existing_ids(conn, db.posts.c.post_id)
-    file = tr.issues[0]["file"] if tr.issues else "comments.csv"
 
     existing: dict[str, dict] = {}
     ids = [r["comment_id"] for r in tr.records]
@@ -83,8 +81,7 @@ def _load_comments(conn: Connection, tr: Transformed, delivery_id: int, issues: 
             existing[row["comment_id"]] = dict(row)
 
     def log(rec, issue_type, action, raw=None, column="comment_text"):
-        issues.append({"file": file, "row_number": rec["line"], "record_id": rec["comment_id"],
-                       "column_name": column, "issue_type": issue_type, "raw_value": raw, "action": action})
+        issues.append(Issue("comments", rec["comment_id"], rec["line"], issue_type, action, column, raw, file))
 
     new_comments, new_versions, updates = [], [], []
     for rec in tr.records:
@@ -174,7 +171,8 @@ def load_delivery(engine: Engine, folder: str | Path) -> dict:
     delivery = read_delivery(folder)
     transformed = transform_delivery(delivery.files)
     row_counts = {k: len(f.df) for k, f in delivery.files.items()}
-    issues: list[dict] = [i for tr in transformed.values() for i in tr.issues]
+    issues: list[Issue] = all_issues(transformed)
+    file_of = {kind: fr.file for kind, fr in delivery.files.items()}
     stats: dict = {"rows_read": row_counts}
 
     with engine.begin() as conn:
@@ -182,24 +180,24 @@ def load_delivery(engine: Engine, folder: str | Path) -> dict:
 
         stats["products"] = _upsert_master(conn, transformed.get("products"), db.products, "product_id", delivery_id)
         if "campaigns" in transformed:
-            _check_parent(transformed["campaigns"].records, "product_id",
-                          _existing_ids(conn, db.products.c.product_id), "campaigns.csv", issues, "campaign_id")
+            _check_parent(transformed["campaigns"], "product_id",
+                          _existing_ids(conn, db.products.c.product_id), file_of["campaigns"], issues, "campaign_id")
         stats["campaigns"] = _upsert_master(conn, transformed.get("campaigns"), db.campaigns, "campaign_id", delivery_id)
         if "posts" in transformed:
-            _check_parent(transformed["posts"].records, "campaign_id",
-                          _existing_ids(conn, db.campaigns.c.campaign_id), "posts.csv", issues, "post_id")
+            _check_parent(transformed["posts"], "campaign_id",
+                          _existing_ids(conn, db.campaigns.c.campaign_id), file_of["posts"], issues, "post_id")
         stats["posts"] = _upsert_master(conn, transformed.get("posts"), db.posts, "post_id", delivery_id)
 
         orphans_before = _orphan_ids(conn)
         if "comments" in transformed:
-            stats["comments"] = dict(_load_comments(conn, transformed["comments"], delivery_id, issues))
+            stats["comments"] = dict(_load_comments(conn, transformed["comments"], file_of["comments"], delivery_id, issues))
         _relink_orphans(conn)
         orphans_after = _orphan_ids(conn)
         stats["orphans_relinked"] = len(orphans_before - orphans_after)
         stats["orphans_open"] = len(orphans_after)
 
         if issues:
-            conn.execute(db.data_quality_issues.insert(), [dict(i, delivery_id=delivery_id) for i in issues])
-        stats["issues"] = dict(Counter(i["issue_type"] for i in issues).most_common())
+            conn.execute(db.data_quality_issues.insert(), [dict(i.as_db_row(), delivery_id=delivery_id) for i in issues])
+        stats["issues"] = dict(Counter(i.issue_code for i in issues).most_common())
         stats["delivery_id"] = delivery_id
     return stats

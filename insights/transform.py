@@ -1,209 +1,221 @@
-"""Turn raw rows into clean records per table and collect every cleaning decision.
+"""Turn raw rows into clean records per table and collect every cleaning decision as an Issue.
 
-Within one file: exact duplicate rows are dropped; rows sharing an ID are merged
-(master data: the later row wins; comments: the highest like count and the newest text).
+Within one file:
+  * every value is cleaned with the functions in clean.py;
+  * rows that are identical after cleaning are exact duplicates: all but the first are dropped;
+  * rows that share an ID but differ are conflicting duplicates: the row with the latest
+    edited_at wins, then the most likes, then the later row in the file;
+  * empty and [deleted]/[removed] comments are kept and marked is_empty.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import NamedTuple
 
 from . import clean as C
 from .extract import LINE_COL, FileFrame
 
 
-class _Row(NamedTuple):
-    line: int                # line in the source file where the row starts
-    values: dict[str, str]   # canonical column -> raw string
+@dataclass(frozen=True)
+class Issue:
+    table: str
+    record_id: str | None
+    source_row: int | None          # line in the source file where the row starts
+    issue_code: str
+    action: str
+    column: str | None = None
+    raw_value: str | None = None
+    file: str | None = None
+
+    def as_db_row(self) -> dict:
+        """Columns of db.data_quality_issues (without delivery_id)."""
+        return {"table_name": self.table, "file": self.file, "row_number": self.source_row,
+                "record_id": self.record_id, "column_name": self.column, "issue_type": self.issue_code,
+                "raw_value": None if self.raw_value is None else str(self.raw_value)[:500],
+                "action": self.action}
 
 
 @dataclass
 class Transformed:
     kind: str
     records: list[dict]
-    issues: list[dict] = field(default_factory=list)
+    issues: list[Issue] = field(default_factory=list)
 
 
-def _issue(issues: list[dict], row: _Row | None, file: str, record_id, column, issue, raw) -> None:
-    if issue is None:
-        return
-    issue_type, action = issue
-    issues.append({
-        "file": file, "row_number": row.line if row else None, "record_id": record_id,
-        "column_name": column, "issue_type": issue_type,
-        "raw_value": None if raw is None else str(raw)[:500], "action": action,
-    })
+class _Log:
+    """Collects issues for one file."""
+
+    def __init__(self, fr: FileFrame):
+        self.table, self.file, self.issues = fr.kind, fr.file, []
+        for code, raw, action in fr.notes:
+            self.add(None, None, (code, action), raw=raw)
+
+    def add(self, line, record_id, note: C.Note, column=None, raw=None) -> None:
+        if note is not None:
+            self.issues.append(Issue(self.table, record_id, line, note[0], note[1], column, raw, self.file))
 
 
-def _rows(fr: FileFrame) -> list[_Row]:
-    out = []
+def _rows(fr: FileFrame):
     for rec in fr.df.to_dict("records"):
         line = int(rec.pop(LINE_COL))
-        out.append(_Row(line, rec))
-    return out
+        yield line, rec
 
 
-def _drop_exact_duplicates(fr: FileFrame, issues: list[dict], id_col: str) -> list[_Row]:
-    seen: set[tuple] = set()
-    out = []
-    for row in _rows(fr):
-        key = tuple(row.values.values())
-        if key in seen:
-            _issue(issues, row, fr.file, row.values.get(id_col, "").strip(), None,
-                   ("exact_duplicate", "identical row dropped"), None)
-            continue
-        seen.add(key)
-        out.append(row)
-    return out
-
-
-def _last_wins(records: list[tuple[_Row, dict]], key: str, file: str, issues: list[dict]) -> list[dict]:
-    by_id: dict[str, dict] = {}
-    for row, rec in records:
-        if rec[key] in by_id:
-            _issue(issues, row, file, rec[key], key, ("duplicate_id", "same ID twice with different values; later row kept"), None)
-        by_id[rec[key]] = rec
-    return list(by_id.values())
-
-
-def _file_notes(fr: FileFrame, issues: list[dict]) -> None:
-    for issue_type, raw, action in fr.notes:
-        _issue(issues, None, fr.file, None, None, (issue_type, action), raw)
-
-
-def _id(row, fr, issues, col, kind):
-    raw = row.values.get(col, "")
-    value, issue = C.clean_id(raw, kind)
-    _issue(issues, row, fr.file, value or raw, col, issue, raw)
+def _id(log: _Log, line: int, values: dict, col: str, kind: str) -> str | None:
+    raw = values.get(col, "")
+    value, note = C.clean_id(raw, kind)
+    log.add(line, value or raw, note, col, raw)
     return value
 
 
-def _field(row, fr, issues, record_id, col, fn, *args):
-    raw = row.values.get(col, "")
-    value, issue = fn(raw, *args)
-    _issue(issues, row, fr.file, record_id, col, issue, raw)
+def _optional_id(log, line, values, col, kind):
+    return _id(log, line, values, col, kind) if values.get(col, "").strip() else None
+
+
+def _field(log: _Log, line: int, values: dict, record_id: str, col: str, fn, *args):
+    raw = values.get(col, "")
+    value, note = fn(raw, *args)
+    log.add(line, record_id, note, col, raw)
     return value
-
-
-def transform_products(fr: FileFrame) -> Transformed:
-    issues: list[dict] = []
-    _file_notes(fr, issues)
-    recs = []
-    for row in _drop_exact_duplicates(fr, issues, "product_id"):
-        pid = _id(row, fr, issues, "product_id", "product")
-        if pid is None:
-            continue
-        recs.append((row, {
-            "product_id": pid,
-            "product_name": _field(row, fr, issues, pid, "product_name", C.clean_name),
-            "active_ingredient": _field(row, fr, issues, pid, "active_ingredient", C.clean_name, True),
-            "indication": _field(row, fr, issues, pid, "indication", C.clean_name),
-            "brand_owner": _field(row, fr, issues, pid, "brand_owner", C.clean_name),
-        }))
-    return Transformed("products", _last_wins(recs, "product_id", fr.file, issues), issues)
-
-
-def transform_campaigns(fr: FileFrame) -> Transformed:
-    issues: list[dict] = []
-    _file_notes(fr, issues)
-    recs = []
-    for row in _drop_exact_duplicates(fr, issues, "campaign_id"):
-        cid = _id(row, fr, issues, "campaign_id", "campaign")
-        if cid is None:
-            continue
-        product_id = None
-        if row.values.get("product_id", "").strip():
-            product_id = _id(row, fr, issues, "product_id", "product")
-        recs.append((row, {
-            "campaign_id": cid,
-            "product_id": product_id,
-            "campaign_name": _field(row, fr, issues, cid, "campaign_name", C.clean_name),
-            "channel": _field(row, fr, issues, cid, "channel", C.clean_channel),
-            "start_date": _field(row, fr, issues, cid, "start_date", C.parse_date),
-            "end_date": _field(row, fr, issues, cid, "end_date", C.parse_date),
-            "budget_eur": _field(row, fr, issues, cid, "budget_eur", C.parse_money),
-        }))
-    return Transformed("campaigns", _last_wins(recs, "campaign_id", fr.file, issues), issues)
-
-
-def transform_posts(fr: FileFrame) -> Transformed:
-    issues: list[dict] = []
-    _file_notes(fr, issues)
-    recs = []
-    for row in _drop_exact_duplicates(fr, issues, "post_id"):
-        pid = _id(row, fr, issues, "post_id", "post")
-        if pid is None:
-            continue
-        campaign_id = None
-        if row.values.get("campaign_id", "").strip():
-            campaign_id = _id(row, fr, issues, "campaign_id", "campaign")
-        caption, text_issues = C.clean_text(row.values.get("caption"))
-        for issue in text_issues:
-            _issue(issues, row, fr.file, pid, "caption", issue, row.values.get("caption"))
-        recs.append((row, {
-            "post_id": pid,
-            "campaign_id": campaign_id,
-            "channel": _field(row, fr, issues, pid, "channel", C.clean_channel),
-            "published_at": _field(row, fr, issues, pid, "published_at", C.parse_datetime),
-            "caption": caption or None,
-            "likes": _field(row, fr, issues, pid, "likes", C.parse_count),
-            "shares": _field(row, fr, issues, pid, "shares", C.parse_count),
-        }))
-    return Transformed("posts", _last_wins(recs, "post_id", fr.file, issues), issues)
-
-
-def transform_comments(fr: FileFrame) -> Transformed:
-    issues: list[dict] = []
-    _file_notes(fr, issues)
-    by_id: dict[str, dict] = {}
-    for row in _drop_exact_duplicates(fr, issues, "comment_id"):
-        cid = _id(row, fr, issues, "comment_id", "comment")
-        if cid is None:
-            continue
-        post_ref = None
-        if row.values.get("post_id", "").strip():
-            post_ref = _id(row, fr, issues, "post_id", "post")
-        else:
-            _issue(issues, row, fr.file, cid, "post_id", ("missing_post_ref", "comment kept without post"), "")
-        raw_text = row.values.get("comment_text", "")
-        text, text_issues = C.clean_text(raw_text)
-        for issue in text_issues:
-            _issue(issues, row, fr.file, cid, "comment_text", issue, raw_text)
-        empty = C.is_empty_text(text)
-        if empty:
-            _issue(issues, row, fr.file, cid, "comment_text",
-                   ("empty_comment", "kept; labelled 'other' by rule, not sent to the LLM"), raw_text)
-        rec = {
-            "comment_id": cid,
-            "post_ref": post_ref,
-            "author_handle": (row.values.get("author_handle") or "").strip() or None,
-            "created_at": _field(row, fr, issues, cid, "created_at", C.parse_datetime),
-            "like_count": _field(row, fr, issues, cid, "like_count", C.parse_count),
-            "edited_at": _field(row, fr, issues, cid, "edited_at", C.parse_datetime),
-            "text_raw": raw_text,
-            "text_clean": text,
-            "text_hash": C.text_hash(text),
-            "is_empty": empty,
-            "line": row.line,
-        }
-        prev = by_id.get(cid)
-        if prev is None:
-            by_id[cid] = rec
-            continue
-        # Same comment exported twice: newest text, highest like count.
-        newer = rec if _ts(rec["edited_at"]) >= _ts(prev["edited_at"]) else prev
-        likes = [x for x in (prev["like_count"], rec["like_count"]) if x is not None]
-        merged = dict(newer, like_count=max(likes) if likes else None)
-        _issue(issues, row, fr.file, cid, "like_count",
-               ("duplicate_id_merged", "same comment twice; kept newest text and highest like count"),
-               f"{prev['like_count']} / {rec['like_count']}")
-        by_id[cid] = merged
-    return Transformed("comments", list(by_id.values()), issues)
 
 
 def _ts(dt: datetime | None) -> float:
     return dt.timestamp() if dt else float("-inf")
+
+
+def _num(n: int | None) -> int:
+    return -1 if n is None else n
+
+
+def _deduplicate(log: _Log, rows: list[tuple[int, dict]], key: str, edited: str | None = None,
+                 likes: str | None = None, ignore: tuple[str, ...] = ()) -> list[tuple[int, dict]]:
+    """Drop exact duplicates, then keep one row per ID: latest edited_at, most likes, later row."""
+    groups: dict[str, list[tuple[int, dict]]] = {}
+    seen: set[tuple] = set()
+    for line, rec in rows:
+        signature = tuple((k, v) for k, v in rec.items() if k not in ignore)
+        if signature in seen:
+            log.add(line, rec[key], ("exact_duplicate", "identical row (after cleaning) dropped"))
+            continue
+        seen.add(signature)
+        groups.setdefault(rec[key], []).append((line, rec))
+
+    def rank(item):
+        line, rec = item
+        return (_ts(rec.get(edited)) if edited else 0, _num(rec.get(likes)) if likes else 0, line)
+
+    out = []
+    for record_id, candidates in groups.items():
+        winner = max(candidates, key=rank)
+        w_line, w_rec = winner
+        for line, rec in candidates:
+            if line == w_line:
+                continue
+            if edited and _ts(rec.get(edited)) != _ts(w_rec.get(edited)):
+                rule = "latest edited_at"
+            elif likes and _num(rec.get(likes)) != _num(w_rec.get(likes)):
+                rule = "most likes"
+            else:
+                rule = "later row"
+            log.add(line, record_id, ("conflicting_duplicate", f"same ID, other values; kept row {w_line} ({rule})"))
+        out.append(winner)
+    return out
+
+
+def transform_products(fr: FileFrame) -> Transformed:
+    log, rows = _Log(fr), []
+    for line, v in _rows(fr):
+        pid = _id(log, line, v, "product_id", "product")
+        if pid is None:
+            continue
+        rows.append((line, {
+            "product_id": pid,
+            "product_name": _field(log, line, v, pid, "product_name", C.clean_name),
+            "active_ingredient": _field(log, line, v, pid, "active_ingredient", C.clean_name, True),
+            "indication": _field(log, line, v, pid, "indication", C.clean_name),
+            "brand_owner": _field(log, line, v, pid, "brand_owner", C.clean_name),
+        }))
+    kept = _deduplicate(log, rows, "product_id")
+    return Transformed("products", [r for _, r in kept], log.issues)
+
+
+def transform_campaigns(fr: FileFrame) -> Transformed:
+    log, rows = _Log(fr), []
+    for line, v in _rows(fr):
+        cid = _id(log, line, v, "campaign_id", "campaign")
+        if cid is None:
+            continue
+        rows.append((line, {
+            "campaign_id": cid,
+            "product_id": _optional_id(log, line, v, "product_id", "product"),
+            "campaign_name": _field(log, line, v, cid, "campaign_name", C.clean_name),
+            "channel": _field(log, line, v, cid, "channel", C.clean_channel),
+            "start_date": _field(log, line, v, cid, "start_date", C.parse_date),
+            "end_date": _field(log, line, v, cid, "end_date", C.parse_date),
+            "budget_eur": _field(log, line, v, cid, "budget_eur", C.parse_money),
+        }))
+    kept = _deduplicate(log, rows, "campaign_id")
+    return Transformed("campaigns", [r for _, r in kept], log.issues)
+
+
+def transform_posts(fr: FileFrame) -> Transformed:
+    log, rows = _Log(fr), []
+    for line, v in _rows(fr):
+        pid = _id(log, line, v, "post_id", "post")
+        if pid is None:
+            continue
+        caption, notes = C.clean_text(v.get("caption"))
+        for note in notes:
+            log.add(line, pid, note, "caption", v.get("caption"))
+        rows.append((line, {
+            "post_id": pid,
+            "campaign_id": _optional_id(log, line, v, "campaign_id", "campaign"),
+            "channel": _field(log, line, v, pid, "channel", C.clean_channel),
+            "published_at": _field(log, line, v, pid, "published_at", C.parse_datetime),
+            "caption": caption or None,
+            "likes": _field(log, line, v, pid, "likes", C.parse_count),
+            "shares": _field(log, line, v, pid, "shares", C.parse_count),
+        }))
+    kept = _deduplicate(log, rows, "post_id", likes="likes")
+    return Transformed("posts", [r for _, r in kept], log.issues)
+
+
+def transform_comments(fr: FileFrame) -> Transformed:
+    log, rows = _Log(fr), []
+    for line, v in _rows(fr):
+        cid = _id(log, line, v, "comment_id", "comment")
+        if cid is None:
+            continue
+        post_ref = _optional_id(log, line, v, "post_id", "post")
+        if post_ref is None:
+            log.add(line, cid, ("missing_post_ref", "comment kept without post"), "post_id", "")
+        raw_text = v.get("comment_text", "")
+        text, notes = C.clean_text(raw_text)
+        for note in notes:
+            log.add(line, cid, note, "comment_text", raw_text)
+        empty = C.is_empty_text(text)
+        if empty:
+            log.add(line, cid, ("empty_comment", "kept and marked empty; labelled 'other' by rule, not sent to the LLM"),
+                    "comment_text", raw_text)
+        _, pii = C.redact_pii(text)
+        if pii:
+            # raw_value stays empty so the issue log does not copy the personal data
+            log.add(line, cid, ("pii_detected", f"{' and '.join(pii)} kept in database; masked before LLM and export"),
+                    "comment_text")
+        rows.append((line, {
+            "comment_id": cid,
+            "post_ref": post_ref,
+            "author_handle": (v.get("author_handle") or "").strip() or None,
+            "created_at": _field(log, line, v, cid, "created_at", C.parse_datetime),
+            "like_count": _field(log, line, v, cid, "like_count", C.parse_count),
+            "edited_at": _field(log, line, v, cid, "edited_at", C.parse_datetime),
+            "text_raw": raw_text,
+            "text_clean": text,
+            "text_hash": C.text_hash(text),
+            "is_empty": empty,
+        }))
+    kept = _deduplicate(log, rows, "comment_id", edited="edited_at", likes="like_count", ignore=("text_raw",))
+    return Transformed("comments", [dict(r, line=line) for line, r in kept], log.issues)
 
 
 TRANSFORMS = {
@@ -216,3 +228,7 @@ TRANSFORMS = {
 
 def transform_delivery(files: dict[str, FileFrame]) -> dict[str, Transformed]:
     return {kind: TRANSFORMS[kind](fr) for kind, fr in files.items()}
+
+
+def all_issues(transformed: dict[str, Transformed]) -> list[Issue]:
+    return [i for tr in transformed.values() for i in tr.issues]

@@ -123,6 +123,7 @@ data_quality_issues = Table(
     "data_quality_issues", metadata,
     Column("issue_id", Integer, primary_key=True, autoincrement=True),
     Column("delivery_id", Integer, ForeignKey("deliveries.delivery_id"), nullable=False),
+    Column("table_name", String(30)),
     Column("file", String(100)),
     Column("row_number", Integer),
     Column("record_id", String(50)),
