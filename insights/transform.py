@@ -136,7 +136,7 @@ def transform_products(fr: FileFrame) -> Transformed:
             "brand_owner": _field(log, line, v, pid, "brand_owner", C.clean_name),
         }))
     kept = _deduplicate(log, rows, "product_id")
-    return Transformed("products", [r for _, r in kept], log.issues)
+    return Transformed("products", [dict(r, line=line) for line, r in kept], log.issues)
 
 
 def transform_campaigns(fr: FileFrame) -> Transformed:
@@ -155,7 +155,7 @@ def transform_campaigns(fr: FileFrame) -> Transformed:
             "budget_eur": _field(log, line, v, cid, "budget_eur", C.parse_money),
         }))
     kept = _deduplicate(log, rows, "campaign_id")
-    return Transformed("campaigns", [r for _, r in kept], log.issues)
+    return Transformed("campaigns", [dict(r, line=line) for line, r in kept], log.issues)
 
 
 def transform_posts(fr: FileFrame) -> Transformed:
@@ -177,7 +177,7 @@ def transform_posts(fr: FileFrame) -> Transformed:
             "shares": _field(log, line, v, pid, "shares", C.parse_count),
         }))
     kept = _deduplicate(log, rows, "post_id", likes="likes")
-    return Transformed("posts", [r for _, r in kept], log.issues)
+    return Transformed("posts", [dict(r, line=line) for line, r in kept], log.issues)
 
 
 def transform_comments(fr: FileFrame) -> Transformed:

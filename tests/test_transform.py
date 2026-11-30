@@ -106,6 +106,6 @@ def test_transform_delivery_and_all_issues():
         "comments": frame("comments", [comment()]),
     }
     out = transform_delivery(files)
-    assert out["products"].records[0] == {"product_id": "P001", "product_name": "Dermolyx",
+    assert out["products"].records[0] == {"product_id": "P001", "product_name": "Dermolyx", "line": 2,
                                           "active_ingredient": None, "indication": None, "brand_owner": None}
     assert {i.table for i in all_issues(out)} == {"products"}

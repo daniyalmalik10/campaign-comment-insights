@@ -6,7 +6,7 @@ from typing import Iterable
 
 from sqlalchemy import (
     Boolean, Column, Date, DateTime, ForeignKey, Integer, MetaData, Numeric, String, Table, Text,
-    UniqueConstraint, create_engine, event, func,
+    UniqueConstraint, create_engine, event, func, select,
 )
 from sqlalchemy.engine import Connection, Engine
 
@@ -62,10 +62,11 @@ posts = Table(
 comments = Table(
     "comments", metadata,
     Column("comment_id", String(20), primary_key=True),
-    # post_ref: cleaned post ID exactly as delivered (no FK, may point to a post we don't have yet).
-    # post_id:  set only once that post exists, so the foreign key always holds.
-    Column("post_ref", String(20)),
+    # post_id:          set once the post exists, so the foreign key always holds.
+    # missing_post_ref: the (cleaned) post ID while that post is unknown; cleared on re-link.
+    # At most one of the two is set.
     Column("post_id", String(20), ForeignKey("posts.post_id"), nullable=True),
+    Column("missing_post_ref", String(20)),
     Column("author_handle", Text),
     Column("created_at", DateTime(timezone=True)),
     Column("like_count", Integer),
@@ -122,6 +123,8 @@ openfda_reactions = Table(
 data_quality_issues = Table(
     "data_quality_issues", metadata,
     Column("issue_id", Integer, primary_key=True, autoincrement=True),
+    # sha256 of delivery, table, record, row, column and issue type: a re-run adds nothing twice.
+    Column("issue_key", String(64), nullable=False, unique=True),
     Column("delivery_id", Integer, ForeignKey("deliveries.delivery_id"), nullable=False),
     Column("table_name", String(30)),
     Column("file", String(100)),
@@ -178,3 +181,15 @@ def upsert(conn: Connection, table: Table, rows: Iterable[dict], keys: list[str]
         set_ = {c: stmt.excluded[c] for c in update_cols}
     stmt = stmt.on_conflict_do_update(index_elements=keys, set_=set_) if set_ else stmt.on_conflict_do_nothing(index_elements=keys)
     conn.execute(stmt, rows)
+
+
+def insert_ignore(conn: Connection, table: Table, rows: Iterable[dict], keys: list[str]) -> int:
+    """Insert rows whose key does not exist yet; returns how many were added."""
+    rows = list(rows)
+    if not rows:
+        return 0
+    count = select(func.count()).select_from(table)
+    before = conn.execute(count).scalar_one()
+    stmt = _dialect_insert(conn)(table).on_conflict_do_nothing(index_elements=keys)
+    conn.execute(stmt, rows)
+    return conn.execute(count).scalar_one() - before
