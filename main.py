@@ -66,6 +66,9 @@ def print_classification(provider, stats: dict) -> None:
     print(f"  texts sent: {stats.get('sent', 0)} in {stats.get('batches', 0)} batches; "
           f"empty/deleted labelled by rule: {stats.get('rule', 0)}")
     print(f"  ok: {stats.get('ok', 0)}, failed (flagged, retried next run): {stats.get('failed', 0)}")
+    if stats.get("quota_stopped"):
+        print(f"  daily quota used up: stopped calling; {stats['quota_stopped']} texts not sent "
+              f"(flagged for review, retried on the next run)")
     print(f"  flagged as possible side effect: {stats.get('flagged', 0)} "
           f"(added by the safety net: {stats.get('safety_added', 0)})")
 
@@ -74,8 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     load_dotenv()  # .env next to main.py / in the working directory; real env vars win
     ap = argparse.ArgumentParser(description="Load one delivery folder into the database and analyse it.")
     ap.add_argument("folder", help="delivery folder with products/campaigns/posts/comments CSV files")
-    ap.add_argument("--llm", choices=["anthropic", "offline"], default=None,
-                    help="classification provider (default: LLM_PROVIDER or anthropic); "
+    ap.add_argument("--llm", choices=list(classify.PROVIDERS), default=None,
+                    help="classification provider (default: LLM_PROVIDER or gemini); "
                          "offline = keyword rules, no API key")
     args = ap.parse_args(argv)
 
@@ -100,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
         print_classification(provider, classify.run(engine, provider))
     except classify.ConfigError as e:
         print(f"classification stopped: {e}", file=sys.stderr)
-        print("set ANTHROPIC_API_KEY in .env (see .env.example) or run with --llm offline; "
+        print("set GEMINI_API_KEY in .env (see .env.example) or run with --llm offline; "
               "the delivery itself was loaded", file=sys.stderr)
         return 2
     return 0
