@@ -11,7 +11,7 @@ from insights import db
 from insights.load import load_delivery
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None) -> int: # what this does is it reads the delivery folder from the command line, creates the database tables if needed, loads the delivery and prints a summary of what was inserted, changed and cleaned.
     ap = argparse.ArgumentParser(description="Load and analyse one delivery folder.")
     ap.add_argument("folder", help="delivery folder with products/campaigns/posts/comments CSV files")
     args = ap.parse_args(argv)

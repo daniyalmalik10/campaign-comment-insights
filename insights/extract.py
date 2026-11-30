@@ -62,7 +62,7 @@ REQUIRED_COLUMNS = {"products": ("product_id",), "campaigns": ("campaign_id",),
 
 
 @dataclass
-class FileFrame:
+class FileFrame: # what this does is it holds one read CSV file: its kind, file name, the DataFrame with canonical columns, the detected encoding and delimiter, and notes about the file (renamed or unknown columns).
     kind: str
     file: str
     df: pd.DataFrame          # canonical columns as str ("" when empty) + source_line (int)
@@ -72,13 +72,13 @@ class FileFrame:
 
 
 @dataclass
-class Delivery:
+class Delivery: # what this does is it holds all files read from one delivery folder plus the fingerprint (hash) of those files.
     folder: Path
     files: dict[str, FileFrame]
     fingerprint: str
 
 
-def _decode(raw: bytes) -> tuple[str, str]:
+def _decode(raw: bytes) -> tuple[str, str]: # what this does is it turns the raw file bytes into text: UTF-8 with BOM, then plain UTF-8, then cp1252 as a fallback. It returns the text and the encoding used.
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw[3:].decode("utf-8"), "utf-8-sig"
     try:
@@ -87,7 +87,7 @@ def _decode(raw: bytes) -> tuple[str, str]:
         return raw.decode("cp1252", errors="replace"), "cp1252"
 
 
-def _delimiter(text: str) -> str:
+def _delimiter(text: str) -> str: # what this does is it looks at the header line and guesses the separator (comma, semicolon, tab or pipe). Falls back to a comma.
     header = text.split("\n", 1)[0]
     try:
         return csv.Sniffer().sniff(header, delimiters=",;\t|").delimiter
@@ -95,7 +95,7 @@ def _delimiter(text: str) -> str:
         return ","
 
 
-def _map_header(header: list[str], kind: str, file: str, notes: list) -> dict[int, str]:
+def _map_header(header: list[str], kind: str, file: str, notes: list) -> dict[int, str]: # what this does is it maps the column names found in the file to our standard names using the alias table (e.g. 'message' -> comment_text). It notes renamed and unknown columns and raises a clear error if a required column is missing.
     lookup = {alias: canon for canon, names in ALIASES[kind].items() for alias in names}
     mapping: dict[int, str] = {}
     for i, h in enumerate(header):
@@ -116,7 +116,7 @@ def _map_header(header: list[str], kind: str, file: str, notes: list) -> dict[in
     return mapping
 
 
-def read_file(path: Path, kind: str) -> FileFrame:
+def read_file(path: Path, kind: str) -> FileFrame: # what this does is it reads one CSV file into a DataFrame with standard column names, every value as text, and the line number where each row starts.
     text, encoding = _decode(path.read_bytes())
     delim = _delimiter(text)
     notes: list[tuple[str, str, str]] = []
@@ -148,7 +148,7 @@ def read_file(path: Path, kind: str) -> FileFrame:
     return FileFrame(kind, path.name, df, encoding, delim, notes)
 
 
-def read_delivery(folder: str | Path) -> Delivery:
+def read_delivery(folder: str | Path) -> Delivery: # what this does is it reads all known CSV files of a delivery folder (only comments.csv is mandatory) and computes a fingerprint of the files.
     """Read every known CSV in a delivery folder. comments.csv must exist; the others are optional."""
     folder = Path(folder)
     if not folder.is_dir():
