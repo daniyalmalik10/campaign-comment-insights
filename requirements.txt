@@ -2,3 +2,6 @@ SQLAlchemy>=2.0
 pandas>=2.0
 tzdata  # time zone data for zoneinfo on systems without it (Windows)
 certifi  # CA certificates for HTTPS to openFDA (python.org macOS builds ship none)
+anthropic>=2.15  # Claude SDK: structured output (output_config) and server-side fallbacks
+pydantic>=2
+python-dotenv

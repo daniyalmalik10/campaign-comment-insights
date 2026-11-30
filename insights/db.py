@@ -94,19 +94,34 @@ comment_versions = Table(
     UniqueConstraint("comment_id", "version_no", name="uq_comment_version"),
 )
 
+# One row per normalised comment text (comments.current_text_hash). Lists are stored as JSON text.
 classifications = Table(
     "classifications", metadata,
     Column("text_hash", String(64), primary_key=True),
-    Column("text_masked", Text),          # the text the LLM saw (personal data masked)
-    Column("topic", String(30)),
-    Column("sentiment", String(10)),
-    Column("llm_flag", Boolean),
-    Column("safety_flag", Boolean),
-    Column("side_effect_flag", Boolean),  # llm_flag OR safety_flag
+    Column("text_masked", Text),                   # the text the LLM saw (personal data masked)
+    # final label (model + safety net + consistency rule)
+    Column("topic", String(30), nullable=False),
+    Column("sentiment", String(10), nullable=False),
+    Column("side_effect_flag", Boolean, nullable=False),
     Column("reason", Text),
-    Column("status", String(10), nullable=False),  # ok | failed | rule
+    Column("reported_effects", Text),              # JSON list of English terms
+    # what the model said
+    Column("llm_topic", String(30)),
+    Column("llm_sentiment", String(10)),
+    Column("llm_flag", Boolean),
+    Column("llm_reason", Text),
+    Column("llm_effects", Text),                   # JSON list
+    # what the safety net found and added
+    Column("safety_flag", Boolean),                # lexicon found something
+    Column("safety_terms", Text),                  # JSON list, e.g. ["müde → SOMNOLENCE"]
+    Column("safety_added", Boolean),               # the net turned the flag on
+    # bookkeeping
+    Column("status", String(10), nullable=False),  # ok | failed | rule | offline
+    Column("provider", String(20)),
     Column("model", String(100)),
     Column("prompt_hash", String(64)),
+    Column("attempts", Integer, nullable=False, default=0),
+    Column("error", Text),
     Column("classified_at", DateTime(timezone=True)),
 )
 
