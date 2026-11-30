@@ -7,7 +7,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from insights import db
+from insights import db, openfda
 from insights.load import load_delivery
 
 
@@ -31,6 +31,30 @@ def print_summary(folder: str, stats: dict) -> None:
         print(f"    {code:28} {n}")
 
 
+def print_openfda(results: list[dict]) -> None:
+    print("openFDA reactions per active ingredient (refreshed at most weekly)")
+    width = max((len(r["ingredient"]) for r in results), default=10)
+    for r in results:
+        as_of = f"data as of {r['last_updated']}" if r.get("last_updated") else "no data date"
+        terms = f"{r.get('terms') or 0} terms"
+        if r.get("use_terms"):
+            terms += f" ({r['use_terms']} use terms)"
+        outcome, error = r["outcome"], r.get("error")
+        if outcome == "fresh":
+            detail = f"fresh, not fetched (last fetch {r['fetched_at']:%Y-%m-%d}); {terms}, {as_of}"
+        elif outcome == "api":
+            detail = f"from API: {terms}, {as_of}"
+        elif outcome == "not_found":
+            detail = "no reports in openFDA for this name"
+        elif outcome == "kept":
+            detail = f"API unreachable ({error}); kept earlier API data: {terms}, {as_of}"
+        elif outcome == "snapshot":
+            detail = f"API unreachable ({error}); loaded saved snapshot: {terms}, {as_of}"
+        else:
+            detail = f"API unreachable ({error}); not in snapshot, no data"
+        print(f"  {r['ingredient']:{width}}  {detail}")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Load one delivery folder into the database.")
     ap.add_argument("folder", help="delivery folder with products/campaigns/posts/comments CSV files")
@@ -45,6 +69,12 @@ def main(argv: list[str] | None = None) -> int:
         print("nothing was written to the database", file=sys.stderr)
         return 1
     print_summary(args.folder, stats)
+
+    # Enrichment runs after the load's transaction: a network problem never undoes the load.
+    try:
+        print_openfda(openfda.refresh(engine))
+    except Exception as e:  # noqa: BLE001 - enrichment is optional for the load
+        print(f"openFDA enrichment skipped: {type(e).__name__}: {e}", file=sys.stderr)
     return 0
 
 
