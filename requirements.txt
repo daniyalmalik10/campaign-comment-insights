@@ -1,3 +1,4 @@
 SQLAlchemy>=2.0
 pandas>=2.0
 tzdata  # time zone data for zoneinfo on systems without it (Windows)
+certifi  # CA certificates for HTTPS to openFDA (python.org macOS builds ship none)

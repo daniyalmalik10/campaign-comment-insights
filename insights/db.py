@@ -110,14 +110,30 @@ classifications = Table(
     Column("classified_at", DateTime(timezone=True)),
 )
 
+# openFDA's most-reported reactions per active ingredient. `ingredient` is the key form of
+# products.active_ingredient (trimmed, upper-case), so products sharing an ingredient share rows.
 openfda_reactions = Table(
     "openfda_reactions", metadata,
-    Column("product_id", String(20), ForeignKey("products.product_id"), primary_key=True),
-    Column("reaction", String(200), primary_key=True),
-    Column("ingredient_query", Text),
-    Column("report_count", Integer),
-    Column("rank", Integer),
-    Column("fetched_at", DateTime(timezone=True)),
+    Column("ingredient", String(200), primary_key=True),
+    Column("term", String(200), primary_key=True),
+    Column("count", Integer, nullable=False),
+    Column("rank", Integer, nullable=False),
+    Column("is_use_term", Boolean, nullable=False),   # describes use (OFF LABEL USE), not a reaction
+    Column("source", String(10), nullable=False),      # api | snapshot
+    Column("last_updated", Date),                      # openFDA meta.last_updated
+    Column("fetched_at", DateTime(timezone=True), nullable=False),
+)
+
+# Last fetch attempt per ingredient; drives the weekly refresh.
+openfda_fetches = Table(
+    "openfda_fetches", metadata,
+    Column("ingredient", String(200), primary_key=True),
+    Column("fetched_at", DateTime(timezone=True), nullable=False),
+    Column("source", String(10)),                      # api | snapshot | None (nothing stored)
+    Column("status", String(10), nullable=False),      # ok | not_found | failed
+    Column("last_updated", Date),
+    Column("term_count", Integer),
+    Column("error", Text),
 )
 
 data_quality_issues = Table(
