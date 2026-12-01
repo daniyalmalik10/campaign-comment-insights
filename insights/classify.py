@@ -62,8 +62,31 @@ class BatchError(Exception):
     """One batch could not be classified; its texts are stored as failed and retried next run."""
 
 
-class DailyQuotaExceeded(Exception):
-    """The provider's daily quota is used up: stop calling at once; the rest is retried next run."""
+class StopRun(Exception):
+    """Stop calling the provider for this run; every text not classified is flagged and retried next run.
+
+    sent: this batch's own requests reached the provider (so its attempt counts).
+    """
+    stat = "stopped"
+    reason = "Not classified: the run was stopped; flagged for human review, retried next run."
+
+    def __init__(self, message: str, sent: bool = False):
+        super().__init__(message)
+        self.sent = sent
+
+
+class DailyQuotaExceeded(StopRun):
+    """The provider's daily quota is used up: stop calling at once."""
+    stat = "quota_stopped"
+    reason = "Not classified: daily Gemini quota used up; flagged for human review, retried next run."
+
+
+class ProviderOverloaded(StopRun):
+    """The model kept answering 'overloaded' (5xx). On the free tier every failed try also counts
+    against the daily quota, so the run stops instead of letting each batch burn more of it."""
+    stat = "overload_stopped"
+    reason = ("Not classified: Gemini was overloaded (HTTP 5xx), the run stopped to save the daily quota; "
+              "flagged for human review, retried next run.")
 
 
 class Provider(Protocol):
@@ -76,7 +99,7 @@ class Provider(Protocol):
         """Raw result items for one batch (validated by the caller).
 
         Raises ConfigError (stop the run, flag nothing), BatchError or any other exception (this
-        batch failed), DailyQuotaExceeded (stop calling for today).
+        batch failed), StopRun (stop calling for this run: DailyQuotaExceeded, ProviderOverloaded).
         """
 
 
@@ -205,6 +228,9 @@ GEMINI_DEFAULT_RPM = 8                 # below the usual free-tier Flash limit o
 GEMINI_MAX_OUTPUT_TOKENS = 32768       # thinking tokens count too; a cut-off answer fails the whole batch
 GEMINI_TIMEOUT = 300                   # seconds; big batches take minutes, and a retry costs a daily request
 GEMINI_MAX_ATTEMPTS = 5                # per batch: 1 try + 4 retries (backoff 2, 4, 8, 16 s)
+# 5xx ("model overloaded"): every failed try counts against the free daily quota, and overload spikes last
+# minutes, so wait longer and give up sooner: 3 tries in all, then the whole run stops (ProviderOverloaded).
+GEMINI_OVERLOAD_WAITS = (15, 45)
 _RESULT_FIELDS = ["id", "topic", "sentiment", "side_effect_flag", "reason", "reported_effects"]
 
 # Gemini's responseSchema is an OpenAPI subset: upper-case types, no additionalProperties.
@@ -326,6 +352,7 @@ class GeminiProvider:
         self.prompt = prompt or load_prompt()
         self.throttle = Throttle(rpm, clock=clock, sleep=sleep)
         self.quota_exhausted = threading.Event()   # set once: no further request today
+        self.overloaded = threading.Event()        # set once: no further request this run
         self.max_attempts = max_attempts
         self._sleep = sleep
         if session is None:
@@ -357,13 +384,13 @@ class GeminiProvider:
         headers = {"x-goog-api-key": self._key, "Content-Type": "application/json"}
         body = self.body(items)
         last_error = "no attempt made"
+        made = server_errors = 0
         for attempt in range(1, self.max_attempts + 1):
-            if self.quota_exhausted.is_set():
-                raise DailyQuotaExceeded("daily Gemini quota used up")
+            self._check_stop(made)
             self.throttle.wait()
-            if self.quota_exhausted.is_set():        # another batch hit the cap while we waited
-                raise DailyQuotaExceeded("daily Gemini quota used up")
+            self._check_stop(made)                   # another batch stopped the run while we waited
             backoff = 2 ** attempt + random.uniform(0, 1)
+            made += 1
             try:
                 response = self._session.post(url, headers=headers, json=body, timeout=GEMINI_TIMEOUT)
             except requests.RequestException as e:
@@ -388,10 +415,20 @@ class GeminiProvider:
                 continue
             if code >= 500:
                 last_error = f"server error ({code}): {message}"
-                self._pause(attempt, backoff)
+                server_errors += 1
+                if server_errors > len(GEMINI_OVERLOAD_WAITS):
+                    self.overloaded.set()
+                    raise ProviderOverloaded(f"Gemini overloaded, {server_errors} tries: {last_error}", sent=True)
+                self._pause(attempt, GEMINI_OVERLOAD_WAITS[server_errors - 1])
                 continue
             raise BatchError(f"unexpected HTTP {code}: {message}")
         raise BatchError(f"gave up after {self.max_attempts} attempts: {last_error}")
+
+    def _check_stop(self, made: int) -> None:
+        if self.quota_exhausted.is_set():
+            raise DailyQuotaExceeded("daily Gemini quota used up")
+        if self.overloaded.is_set():
+            raise ProviderOverloaded("Gemini overloaded; run stopped", sent=made > 0)
 
     def _pause(self, attempt: int, seconds: float) -> None:
         if attempt < self.max_attempts:
@@ -580,13 +617,14 @@ def _validate(items: list[Item], raw) -> dict[str, Label | str]:
 
 # ---------------------------------------------------------------- run
 
-QUOTA_REASON = "Not classified: daily Gemini quota used up; flagged for human review, retried next run."
+QUOTA_REASON = DailyQuotaExceeded.reason
+OVERLOAD_REASON = ProviderOverloaded.reason
 
 
-def _quota_row(item: Item, provider, prompt_sha: str, now: datetime, attempts: int) -> dict:
-    """Like a failed row, but no request was made: attempts stay unchanged."""
-    row = _failed_row(item, "daily quota used up", provider, prompt_sha, now, attempts)
-    row["reason"] = QUOTA_REASON
+def _stopped_row(item: Item, stop: StopRun, provider, prompt_sha: str, now: datetime, attempts: int) -> dict:
+    """Like a failed row, for a text the run stopped before classifying. attempts counts only real tries."""
+    row = _failed_row(item, str(stop), provider, prompt_sha, now, attempts)
+    row["reason"] = stop.reason
     return row
 
 
@@ -606,8 +644,8 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
     """Classify every pending text. Raises ConfigError (after cancelling queued batches) if the
     provider cannot work at all.
 
-    When the provider reports its daily quota used up, no further request is made: queued batches
-    are cancelled and their texts stored as failed + flagged (retried next run).
+    When the provider stops the run (daily quota used up, model overloaded), no further request is
+    made: queued batches are cancelled and their texts stored as failed + flagged (retried next run).
     max_batches limits how many batches are sent (smoke tests); the rest simply stays pending.
     """
     now = now or datetime.now(timezone.utc)
@@ -624,6 +662,7 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
     batches = [to_send[i:i + batch_size] for i in range(0, len(to_send), batch_size)]
     if max_batches is not None:
         batches = batches[:max_batches]
+    stop: StopRun | None = None                 # the first reason the run stopped, if any
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
         futures = {pool.submit(provider.classify, b): b for b in batches}
         try:
@@ -631,13 +670,20 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
                 batch = futures[future]
                 try:
                     raw = future.result()
-                except (DailyQuotaExceeded, CancelledError):
+                except (StopRun, CancelledError) as e:
                     for f in futures:
                         f.cancel()
-                    stats["quota_stopped"] += len(batch)
+                    if isinstance(e, StopRun) and stop is None:
+                        stop = e
+                    this = e if isinstance(e, StopRun) else stop
+                    sent = isinstance(e, StopRun) and e.sent
+                    stats[this.stat] += 0 if sent else len(batch)     # texts not sent because of the stop
                     stats["failed"] += len(batch)
                     stats["flagged"] += len(batch)
-                    _write(engine, [_quota_row(i, provider, prompt_sha, now, attempts.get(i.text_hash, 0))
+                    if sent:
+                        stats["batches"] += 1
+                        stats["sent"] += len(batch)
+                    _write(engine, [_stopped_row(i, this, provider, prompt_sha, now, attempts.get(i.text_hash, 0) + sent)
                                     for i in batch])
                     continue
                 except ConfigError:

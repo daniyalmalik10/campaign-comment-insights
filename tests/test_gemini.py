@@ -6,8 +6,12 @@ from itertools import pairwise
 import pytest
 import requests
 
+import main
 from insights import classify
-from insights.classify import QUOTA_REASON, ConfigError, DailyQuotaExceeded, GeminiProvider, OfflineProvider, Throttle, run
+from insights.classify import (
+    OVERLOAD_REASON, QUOTA_REASON, ConfigError, DailyQuotaExceeded, GeminiProvider, OfflineProvider,
+    ProviderOverloaded, Throttle, run,
+)
 from test_classify import by_comment, comment, label, rows
 
 KEY = "test-key-123"
@@ -163,16 +167,51 @@ def test_server_errors_back_off_then_succeed(engine, load):
     session = FakeSession(error(503, "UNAVAILABLE", "overloaded"), requests.ConnectionError("reset"), ok_all)
     assert run(engine, gemini(session, fake_time=t))["ok"] == 1
     backoffs = [s for s in t.sleeps if s >= 2]
-    assert len(backoffs) == 2 and 2 <= backoffs[0] < 3 and 4 <= backoffs[1] < 5
+    assert len(backoffs) == 2 and backoffs[0] == 15 and 4 <= backoffs[1] < 5     # overload wait, network backoff
 
 
-def test_server_errors_forever_fail_the_batch(engine, load):
+def test_network_errors_forever_fail_only_the_batch(engine, load):
     load("d1", [comment("CMT-1", "Gut")])
-    session = FakeSession(error(500, "INTERNAL", "boom"))
-    stats = run(engine, gemini(session, max_attempts=3))
+    session = FakeSession(requests.ConnectionError("reset"))
+    provider = gemini(session, max_attempts=3)
+    stats = run(engine, provider)
     (row,) = rows(engine).values()
-    assert len(session.calls) == 3 and stats["failed"] == 1
+    assert len(session.calls) == 3 and stats["failed"] == 1 and not provider.overloaded.is_set()
     assert row["status"] == "failed" and row["side_effect_flag"] and "gave up after 3 attempts" in row["error"]
+
+
+def test_persistent_overload_stops_the_run_to_save_the_quota(engine, load, capsys):
+    load("d1", [comment(f"CMT-{n}", f"Kommentar Nummer {n}") for n in range(1, 101)])     # 4 batches
+    t = FakeTime()
+    session = FakeSession(error(503, "UNAVAILABLE", "This model is currently experiencing high demand."))
+    provider = gemini(session, fake_time=t)
+    stats = run(engine, provider, concurrency=1)
+    assert len(session.calls) == 3                   # 3 tries for the first batch, then nothing
+    assert [s for s in t.sleeps if s >= 2] == [15, 45]
+    assert provider.overloaded.is_set()
+    assert stats["failed"] == stats["flagged"] == 100 and stats["sent"] == 25 and stats["overload_stopped"] == 75
+    stored = rows(engine).values()
+    assert all(r["status"] == "failed" and r["side_effect_flag"] and r["topic"] == "side_effect" for r in stored)
+    tried = [r for r in stored if r["attempts"] == 1]
+    assert len(tried) == 25 and all("Gemini overloaded, 3 tries" in r["error"] for r in tried)
+    assert sum(r["reason"] == OVERLOAD_REASON and r["attempts"] == 0 for r in stored) == 75
+
+    main.print_classification(provider, stats)
+    assert "Gemini overloaded (HTTP 5xx): stopped calling to save the daily quota; 75 texts not sent" in \
+        capsys.readouterr().out
+
+    # next run, the model is back: all 100 are sent again
+    session2 = FakeSession(ok_all)
+    assert run(engine, gemini(session2))["ok"] == 100 and len(session2.sent) == 100
+
+
+def test_provider_raises_overload_without_a_request_once_set():
+    session = FakeSession(ok_all)
+    p = gemini(session)
+    p.overloaded.set()
+    with pytest.raises(ProviderOverloaded) as e:
+        p.classify([classify.Item("h", "CMT-1", "x", None, None, None)])
+    assert session.calls == [] and not e.value.sent
 
 
 def test_daily_quota_stops_calling_and_flags_the_rest(engine, load):
