@@ -1,0 +1,52 @@
+# docker compose up --build
+#   db        PostgreSQL 16 (data in the named volume pgdata)
+#   pipeline  watches ./data for delivery_* folders and runs main.py for each new one (scripts/watch.py)
+#   web       serves ./output: http://localhost:8000/report.html
+# LLM settings (GEMINI_API_KEY, LLM_PROVIDER, ...) come from .env; without a key the deliveries are still
+# loaded and every unclassified comment is flagged for review.
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: insights
+      POSTGRES_PASSWORD: insights
+      POSTGRES_DB: insights
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U insights -d insights"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  pipeline:
+    build: .
+    image: comment-insights
+    command: ["python", "scripts/watch.py"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg://insights:insights@db:5432/insights
+    volumes:
+      - ./data:/app/data:ro
+      - ./output:/app/output
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build: .
+    image: comment-insights
+    command: ["python", "-m", "http.server", "8000", "--bind", "0.0.0.0", "--directory", "/app/output"]
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./output:/app/output:ro
+    restart: unless-stopped
+
+volumes:
+  pgdata:
