@@ -120,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"classification stopped: {e}", file=sys.stderr)
         print("set GEMINI_API_KEY in .env (see .env.example) or run with --llm offline; "
               "the delivery itself was loaded", file=sys.stderr)
+        print_outputs(report.write_outputs(engine, args.out))   # unclassified texts appear flagged
         return 2
     print_outputs(report.write_outputs(engine, args.out))
     return 0

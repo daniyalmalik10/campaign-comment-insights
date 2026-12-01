@@ -157,11 +157,16 @@ def read_delivery(folder: str | Path) -> Delivery:
         if not (folder / f"{kind}.csv").exists():
             raise FileNotFoundError(f"{folder / f'{kind}.csv'} is required but missing")
 
-    files: dict[str, FileFrame] = {}
+    files = {kind: read_file(folder / f"{kind}.csv", kind) for kind in KINDS if (folder / f"{kind}.csv").exists()}
+    return Delivery(folder, files, files_hash(folder))
+
+
+def files_hash(folder: str | Path) -> str:
+    """SHA-256 over the delivery's known CSV files (name + bytes): identifies one version of a folder."""
+    folder = Path(folder)
     digest = hashlib.sha256()
     for kind in KINDS:
         path = folder / f"{kind}.csv"
         if path.exists():
             digest.update(path.name.encode() + b"\0" + path.read_bytes())
-            files[kind] = read_file(path, kind)
-    return Delivery(folder, files, digest.hexdigest())
+    return digest.hexdigest()
