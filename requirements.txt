@@ -2,6 +2,7 @@ SQLAlchemy>=2.0
 pandas>=2.0
 tzdata  # time zone data for zoneinfo on systems without it (Windows)
 certifi  # CA certificates for HTTPS to openFDA (python.org macOS builds ship none)
+Jinja2>=3.1  # HTML report template
 requests>=2.31  # Gemini REST API (default LLM provider)
 anthropic>=2.15  # optional Claude provider: structured output and server-side fallbacks
 pydantic>=2
