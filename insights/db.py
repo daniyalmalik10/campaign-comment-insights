@@ -6,7 +6,7 @@ have an unexpected shape, and PostgreSQL would reject a value longer than VARCHA
 from __future__ import annotations
 
 import os
-from typing import Iterable
+from collections.abc import Iterable
 
 from sqlalchemy import (
     Boolean, Column, Date, DateTime, ForeignKey, Integer, MetaData, Numeric, Table, Text,

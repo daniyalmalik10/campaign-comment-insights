@@ -3,6 +3,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -38,3 +40,20 @@ def make_engine(tmp_path, name: str = "t"):
 def engine_url(engine) -> str:
     """The engine's URL as a string for DATABASE_URL (with password, unlike str(url))."""
     return engine.url.render_as_string(hide_password=False)
+
+
+@pytest.fixture
+def engine(tmp_path):
+    """An empty database (see make_engine)."""
+    return make_engine(tmp_path)
+
+
+@pytest.fixture
+def load(engine, tmp_path):
+    """load(name, comments): write a small delivery folder with these comments and load it."""
+    from insights.load import load_delivery
+    from test_classify import write_delivery
+
+    def _load(name, comments):
+        return load_delivery(engine, write_delivery(tmp_path / name, comments))
+    return _load

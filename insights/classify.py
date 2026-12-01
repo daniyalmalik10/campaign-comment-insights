@@ -72,7 +72,7 @@ class Provider(Protocol):
     model: str | None
     prompt: str
 
-    def classify(self, items: list["Item"]) -> list:
+    def classify(self, items: list[Item]) -> list:
         """Raw result items for one batch (validated by the caller).
 
         Raises ConfigError (stop the run, flag nothing), BatchError or any other exception (this

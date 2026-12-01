@@ -10,7 +10,7 @@ from conftest import engine_url
 from insights import classify, db, report
 from insights import results as R
 from insights.classify import OfflineProvider, run
-from test_classify import FakeClient, comment, engine, label, load, provider  # noqa: F401 - fixtures
+from test_classify import FakeClient, comment, label, provider
 
 SICK = "Mir ist schwindelig seit ich das nehme"
 

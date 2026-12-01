@@ -3,7 +3,7 @@ import csv
 
 from conftest import engine_url, load_script
 from insights.classify import run
-from test_classify import FakeClient, comment, engine, label, load, provider  # noqa: F401 - fixtures
+from test_classify import FakeClient, comment, label, provider
 
 evaluate = load_script("evaluate")
 

@@ -1,0 +1,9 @@
+# Lint with `ruff check .` (ruff is a dev tool, not a dependency).
+line-length = 140
+
+[lint]
+select = ["E", "F", "W", "B", "UP", "PLW1510"]
+ignore = ["UP017"]   # keep timezone.utc: clearer to readers than datetime.UTC
+
+[lint.per-file-ignores]
+"scripts/generate_sample_data.py" = ["E501"]   # one-off generator, kept as committed

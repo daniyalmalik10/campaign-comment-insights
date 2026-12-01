@@ -21,10 +21,10 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -61,7 +61,7 @@ def run_main(folder: Path, out: Path = ROOT / "output") -> int:
     log(f"processing {folder.name}")
     try:
         cmd = [sys.executable, str(ROOT / "main.py"), str(folder), "--out", str(out)]
-        return subprocess.run(cmd, cwd=ROOT).returncode
+        return subprocess.run(cmd, cwd=ROOT, check=False).returncode   # a failure is reported, not raised
     except OSError as e:
         log(f"could not start main.py: {e}")
         return -1

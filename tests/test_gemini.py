@@ -1,15 +1,14 @@
 """GeminiProvider and the free-tier handling, with a fake requests session (no network)."""
 import json
 import threading
+from itertools import pairwise
 
 import pytest
 import requests
 
 from insights import classify
-from insights.classify import (
-    BatchError, ConfigError, DailyQuotaExceeded, GeminiProvider, OfflineProvider, QUOTA_REASON, Throttle, run,
-)
-from test_classify import by_comment, comment, engine, label, load, rows  # noqa: F401 - fixtures
+from insights.classify import QUOTA_REASON, ConfigError, DailyQuotaExceeded, GeminiProvider, OfflineProvider, Throttle, run
+from test_classify import by_comment, comment, label, rows
 
 KEY = "test-key-123"
 
@@ -261,7 +260,7 @@ def test_throttle_spaces_requests_across_threads():
         th.join()
     starts.sort()
     assert len(starts) == 12
-    assert all(b - a >= 10 for a, b in zip(starts, starts[1:]))
+    assert all(b - a >= 10 for a, b in pairwise(starts))
 
 
 def test_throttle_sleeps_until_the_slot():
@@ -288,4 +287,4 @@ def test_parallel_batches_never_exceed_rpm(engine, load):
     p.throttle.wait = recording_wait
     assert run(engine, p, concurrency=4)["ok"] == 100
     starts.sort()
-    assert len(starts) == 4 and all(b - a >= 7.5 for a, b in zip(starts, starts[1:]))
+    assert len(starts) == 4 and all(b - a >= 7.5 for a, b in pairwise(starts))

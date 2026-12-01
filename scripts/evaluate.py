@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -22,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from dotenv import load_dotenv  # noqa: E402
-from sqlalchemy import and_, select  # noqa: E402
+from sqlalchemy import select  # noqa: E402
 from sqlalchemy.engine import Connection  # noqa: E402
 
 from insights import db  # noqa: E402

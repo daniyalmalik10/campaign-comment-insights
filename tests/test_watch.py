@@ -1,7 +1,6 @@
 """scripts/watch.py with a fake clock and a fake runner (no subprocess), plus one real --once run."""
 import os
 import shutil
-from pathlib import Path
 
 from sqlalchemy import func, select
 
@@ -144,9 +143,9 @@ def test_database_down_means_try_again_later(tmp_path):
 def test_once_uses_file_times(tmp_path):
     folder = make_folder(tmp_path, "delivery_1")
     mtime = (folder / "comments.csv").stat().st_mtime
-    w, calls = watcher(tmp_path, Clock(mtime + 3))
+    w, _ = watcher(tmp_path, Clock(mtime + 3))
     assert w.tick(once=True) == {}                       # written 3 s ago: next cron run
-    w, calls = watcher(tmp_path, Clock(mtime + 11))
+    w, _ = watcher(tmp_path, Clock(mtime + 11))
     assert w.tick(once=True) == {"delivery_1": 0}
 
 
@@ -155,8 +154,9 @@ def test_loaded_in_db_compares_the_files(tmp_path):
     db.init_db(engine)
     folder = make_folder(tmp_path / "data", "delivery_1", "comment_id,comment_text\n")
     assert not watch.loaded_in_db(folder, engine)
-    from insights.extract import files_hash
     from datetime import datetime, timezone
+
+    from insights.extract import files_hash
     now = datetime.now(timezone.utc)
     with engine.begin() as conn:
         conn.execute(db.deliveries.insert().values(name="delivery_1", folder=str(folder), files_hash=files_hash(folder),

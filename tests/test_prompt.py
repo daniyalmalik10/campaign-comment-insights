@@ -32,7 +32,7 @@ def test_examples_are_valid_outputs():
     assert len(inputs) == len(outputs) == 5
     texts = " ".join(c["text"] for b in inputs for c in b)
     assert re.search(r"\b(und|ist|nach|aber)\b", texts) and re.search(r"\b(the|and|of)\b", texts)  # German and English
-    for given, out in zip(inputs, outputs):
+    for given, out in zip(inputs, outputs, strict=True):
         assert all(set(c) == {"id", "product", "ingredient", "indication", "text"} for c in given)
         assert [c["id"] for c in given] == [r["id"] for r in out["results"]]
         for r in out["results"]:

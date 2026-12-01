@@ -4,15 +4,12 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import select
 
-from conftest import make_engine
 from insights import db
-from insights.classify import (
-    AnthropicProvider, ConfigError, OUTPUT_SCHEMA, OfflineProvider, Label, run,
-)
+from insights.classify import OUTPUT_SCHEMA, AnthropicProvider, ConfigError, Label, OfflineProvider, run
 from insights.extract import ALIASES
-from insights.load import load_delivery
 
 PRODUCTS = [
     {"product_id": "P001", "product_name": "Calmeryn Night", "active_ingredient": "Doxylamine succinate",
@@ -39,20 +36,6 @@ def write_delivery(folder, comments):
             w.writeheader()
             w.writerows(rows)
     return folder
-
-
-@pytest.fixture
-def engine(tmp_path):
-    e = make_engine(tmp_path)
-    db.init_db(e)
-    return e
-
-
-@pytest.fixture
-def load(engine, tmp_path):
-    def _load(name, comments):
-        return load_delivery(engine, write_delivery(tmp_path / name, comments))
-    return _load
 
 
 class FakeClient:
@@ -172,8 +155,8 @@ def test_safety_net_adds_and_is_recorded(engine, load):
 
 def test_model_flag_is_kept(engine, load):
     load("d1", [comment("CMT-1", "Fühle mich komisch")])
-    answer = lambda items: {"results": [label(i["id"], "side_effect", True, "negative", effects=["malaise"])
-                                        for i in items]}
+    def answer(items):
+        return {"results": [label(i["id"], "side_effect", True, "negative", effects=["malaise"]) for i in items]}
     run(engine, provider(FakeClient(answer)))
     row = by_comment(engine)["CMT-000001"]
     assert row["side_effect_flag"] and not row["safety_added"]
@@ -251,7 +234,7 @@ def test_offline_provider_end_to_end_and_replaced_by_llm_later(engine, load):
 def test_label_model_rejects_extra_fields_and_bad_values():
     Label.model_validate(label("A"))
     for bad in (dict(label("A"), extra=1), dict(label("A"), sentiment="angry"), dict(label("A"), reason="")):
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError):
             Label.model_validate(bad)
 
 

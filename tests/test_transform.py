@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import pandas as pd
 
 from insights.extract import ALIASES, LINE_COL, FileFrame
-from insights.transform import Issue, transform_comments, transform_delivery, transform_posts, all_issues
+from insights.transform import Issue, all_issues, transform_comments, transform_delivery, transform_posts
 
 
 def frame(kind: str, rows: list[dict]) -> FileFrame:
