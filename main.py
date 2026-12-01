@@ -1,5 +1,7 @@
 """Process one delivery folder:  python main.py data/delivery_1
+Re-create the outputs only:      python main.py --report-only
 
+Writes output/classified_comments.csv and output/report.html after every run.
 The database is taken from DATABASE_URL (default: sqlite:///insights.db).
 """
 from __future__ import annotations
@@ -9,7 +11,7 @@ import sys
 
 from dotenv import load_dotenv
 
-from insights import classify, db, openfda
+from insights import classify, db, openfda, report
 from insights.load import load_delivery
 
 
@@ -73,17 +75,30 @@ def print_classification(provider, stats: dict) -> None:
           f"(added by the safety net: {stats.get('safety_added', 0)})")
 
 
+def print_outputs(out: dict) -> None:
+    print(f"Wrote {out['csv']} ({out['rows']} comments) and {out['html']}")
+    print(f"  flagged as possible side effect: {out['flagged']}; needs human review: {out['review']}")
+
+
 def main(argv: list[str] | None = None) -> int:
     load_dotenv()  # .env next to main.py / in the working directory; real env vars win
     ap = argparse.ArgumentParser(description="Load one delivery folder into the database and analyse it.")
-    ap.add_argument("folder", help="delivery folder with products/campaigns/posts/comments CSV files")
+    ap.add_argument("folder", nargs="?", help="delivery folder with products/campaigns/posts/comments CSV files")
     ap.add_argument("--llm", choices=list(classify.PROVIDERS), default=None,
                     help="classification provider (default: LLM_PROVIDER or gemini); "
                          "offline = keyword rules, no API key")
+    ap.add_argument("--report-only", action="store_true",
+                    help="only write the CSV and report from the database (no load, openFDA or LLM call)")
+    ap.add_argument("--out", default="output", help="output folder (default: output)")
     args = ap.parse_args(argv)
+    if not args.folder and not args.report_only:
+        ap.error("give a delivery folder, or --report-only")
 
     engine = db.get_engine()
     db.init_db(engine)
+    if args.report_only:
+        print_outputs(report.write_outputs(engine, args.out))
+        return 0
     try:
         stats = load_delivery(engine, args.folder)
     except (FileNotFoundError, ValueError) as e:
@@ -106,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         print("set GEMINI_API_KEY in .env (see .env.example) or run with --llm offline; "
               "the delivery itself was loaded", file=sys.stderr)
         return 2
+    print_outputs(report.write_outputs(engine, args.out))
     return 0
 
 
