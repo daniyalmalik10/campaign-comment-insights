@@ -6,6 +6,7 @@ from datetime import date, datetime, timezone
 import pytest
 
 import main
+from conftest import engine_url
 from insights import classify, db, report
 from insights import results as R
 from insights.classify import OfflineProvider, run
@@ -181,7 +182,7 @@ def test_report_renders_an_empty_database(engine, tmp_path):
 
 def test_report_only_needs_no_folder_and_makes_no_llm_call(engine, load, tmp_path, monkeypatch, capsys):
     load("d1", [comment("CMT-1", SICK)])
-    monkeypatch.setenv("DATABASE_URL", str(engine.url))
+    monkeypatch.setenv("DATABASE_URL", engine_url(engine))
     monkeypatch.setattr(classify, "make_provider", lambda *a: pytest.fail("no LLM in --report-only"))
     assert main.main(["--report-only", "--out", str(tmp_path / "o")]) == 0
     assert "needs human review: 1" in capsys.readouterr().out

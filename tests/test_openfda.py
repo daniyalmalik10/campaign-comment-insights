@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from sqlalchemy import select
 
+from conftest import make_engine
 from insights import db, openfda
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
@@ -36,7 +37,7 @@ class FakeAPI:
 
 @pytest.fixture
 def engine(tmp_path):
-    e = db.get_engine(f"sqlite:///{tmp_path}/t.db")
+    e = make_engine(tmp_path)
     db.init_db(e)
     with e.begin() as conn:
         conn.execute(db.products.insert(), [

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
+from conftest import make_engine
 from insights import db
 from insights.classify import (
     AnthropicProvider, ConfigError, OUTPUT_SCHEMA, OfflineProvider, Label, run,
@@ -42,7 +43,7 @@ def write_delivery(folder, comments):
 
 @pytest.fixture
 def engine(tmp_path):
-    e = db.get_engine(f"sqlite:///{tmp_path}/t.db")
+    e = make_engine(tmp_path)
     db.init_db(e)
     return e
 

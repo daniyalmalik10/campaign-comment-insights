@@ -1,7 +1,7 @@
 """scripts/evaluate.py: matching sample rows to our labels, metrics and the Markdown report."""
 import csv
 
-from conftest import load_script
+from conftest import engine_url, load_script
 from insights.classify import run
 from test_classify import FakeClient, comment, engine, label, load, provider  # noqa: F401 - fixtures
 
@@ -70,7 +70,7 @@ def test_later_version_fallback(engine, load, tmp_path):
 def test_cli_writes_the_report(engine, load, tmp_path, monkeypatch):
     load("d1", [comment("CMT-1", "Hilft gut")])
     run(engine, provider(FakeClient()))
-    monkeypatch.setenv("DATABASE_URL", str(engine.url))
+    monkeypatch.setenv("DATABASE_URL", engine_url(engine))
     sample = write_sample(tmp_path / "s.csv", [["CMT-000001", "Hilft gut", "effect", "positive", "false"]])
     out = tmp_path / "out" / "evaluation.md"
     assert evaluate.main(["--sample", str(sample), "--out", str(out)]) == 0

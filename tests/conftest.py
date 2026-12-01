@@ -16,3 +16,25 @@ def load_script(name: str):
     sys.modules[module_name] = module          # dataclasses look the module up while it is executing
     spec.loader.exec_module(module)
     return module
+
+
+def make_engine(tmp_path, name: str = "t"):
+    """A fresh, empty database for one test: SQLite in tmp_path, or the PostgreSQL database named in
+    TEST_DATABASE_URL (all tables dropped and recreated), so the same tests prove both."""
+    import os
+
+    from insights import db
+
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        engine = db.get_engine(f"sqlite:///{tmp_path}/{name}.db")
+    else:
+        engine = db.get_engine(url)
+        db.metadata.drop_all(engine)
+    db.init_db(engine)
+    return engine
+
+
+def engine_url(engine) -> str:
+    """The engine's URL as a string for DATABASE_URL (with password, unlike str(url))."""
+    return engine.url.render_as_string(hide_password=False)

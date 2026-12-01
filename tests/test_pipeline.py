@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import func, select
 
 import main
+from conftest import engine_url, make_engine
 from insights import classify, db, openfda
 from insights import results as R
 from insights.classify import QUOTA_REASON, GeminiProvider
@@ -83,7 +84,7 @@ def env(tmp_path, monkeypatch):
         network.append(args)
         raise OSError("network blocked in tests")
 
-    url = f"sqlite:///{tmp_path}/pipeline.db"
+    url = engine_url(make_engine(tmp_path, "pipeline"))
     monkeypatch.setenv("DATABASE_URL", url)
     monkeypatch.setenv("OPENFDA_OFFLINE", "1")
     monkeypatch.setenv("LLM_CONCURRENCY", "1")

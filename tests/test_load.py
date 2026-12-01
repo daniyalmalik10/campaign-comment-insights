@@ -3,6 +3,7 @@ import csv
 import pytest
 from sqlalchemy import func, select
 
+from conftest import make_engine
 from insights import db, load
 from insights.extract import ALIASES
 from insights.load import load_delivery
@@ -22,7 +23,7 @@ def comment(cid="CMT-000001", text="Hatte Schwindel", edited="", likes="3", auth
 
 @pytest.fixture
 def engine(tmp_path):
-    e = db.get_engine(f"sqlite:///{tmp_path}/t.db")
+    e = make_engine(tmp_path)
     db.init_db(e)
     return e
 
@@ -179,3 +180,17 @@ def test_failure_rolls_back_the_whole_delivery(engine, delivery, monkeypatch):
         load_delivery(engine, delivery("d1", [comment()]))
     for t in (db.deliveries, db.products, db.posts, db.comments, db.comment_versions, db.data_quality_issues):
         assert count(engine, t) == 0, t.name
+
+
+def test_long_values_load_on_every_database(engine, delivery):
+    """Unknown ID shapes and channels are kept as delivered, so their length is not ours to choose.
+    PostgreSQL enforces VARCHAR(n) (SQLite does not): the schema uses TEXT so both accept them."""
+    long_comment_id = "LEGACY-EXPORT-COMMENT-" + "7" * 40
+    long_post_id = "LEGACY-POST-" + "9" * 30
+    long_channel = "Instagram Reels via Agentur-Partnernetzwerk (Kampagnen-Sonderformat 2026)"
+    campaign = dict(CAMPAIGN, channel=long_channel)
+    load_delivery(engine, delivery("d1", [comment(cid=long_comment_id, post=long_post_id)], campaigns=(campaign,)))
+    (row,) = rows(engine, db.comments)
+    assert row["comment_id"] == long_comment_id.upper() and row["missing_post_ref"] == long_post_id
+    assert rows(engine, db.campaigns)[0]["channel"] == long_channel
+    assert "unexpected_id_format" in issue_codes(engine)

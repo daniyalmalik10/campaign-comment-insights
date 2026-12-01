@@ -1,11 +1,15 @@
-"""Database schema and helpers (SQLAlchemy Core, works on SQLite and PostgreSQL)."""
+"""Database schema and helpers (SQLAlchemy Core, works on SQLite and PostgreSQL).
+
+Text columns have no length limit on purpose: IDs, channels and names are kept as delivered when they
+have an unexpected shape, and PostgreSQL would reject a value longer than VARCHAR(n) (SQLite ignores n).
+"""
 from __future__ import annotations
 
 import os
 from typing import Iterable
 
 from sqlalchemy import (
-    Boolean, Column, Date, DateTime, ForeignKey, Integer, MetaData, Numeric, String, Table, Text,
+    Boolean, Column, Date, DateTime, ForeignKey, Integer, MetaData, Numeric, Table, Text,
     UniqueConstraint, create_engine, event, func, select,
 )
 from sqlalchemy.engine import Connection, Engine
@@ -17,9 +21,9 @@ metadata = MetaData()
 deliveries = Table(
     "deliveries", metadata,
     Column("delivery_id", Integer, primary_key=True, autoincrement=True),
-    Column("name", String(200), nullable=False, unique=True),   # folder name, e.g. delivery_1
+    Column("name", Text, nullable=False, unique=True),   # folder name, e.g. delivery_1
     Column("folder", Text, nullable=False),
-    Column("files_hash", String(64)),
+    Column("files_hash", Text),
     Column("first_loaded_at", DateTime(timezone=True), nullable=False),
     Column("last_loaded_at", DateTime(timezone=True), nullable=False),
     Column("row_counts", Text),                                  # JSON with raw row counts per file
@@ -27,7 +31,7 @@ deliveries = Table(
 
 products = Table(
     "products", metadata,
-    Column("product_id", String(20), primary_key=True),
+    Column("product_id", Text, primary_key=True),
     Column("product_name", Text),
     Column("active_ingredient", Text),
     Column("indication", Text),
@@ -37,10 +41,10 @@ products = Table(
 
 campaigns = Table(
     "campaigns", metadata,
-    Column("campaign_id", String(20), primary_key=True),
-    Column("product_id", String(20), ForeignKey("products.product_id"), nullable=True),
+    Column("campaign_id", Text, primary_key=True),
+    Column("product_id", Text, ForeignKey("products.product_id"), nullable=True),
     Column("campaign_name", Text),
-    Column("channel", String(50)),
+    Column("channel", Text),
     Column("start_date", Date),
     Column("end_date", Date),
     Column("budget_eur", Numeric(12, 2)),
@@ -49,9 +53,9 @@ campaigns = Table(
 
 posts = Table(
     "posts", metadata,
-    Column("post_id", String(20), primary_key=True),
-    Column("campaign_id", String(20), ForeignKey("campaigns.campaign_id"), nullable=True),
-    Column("channel", String(50)),
+    Column("post_id", Text, primary_key=True),
+    Column("campaign_id", Text, ForeignKey("campaigns.campaign_id"), nullable=True),
+    Column("channel", Text),
     Column("published_at", DateTime(timezone=True)),
     Column("caption", Text),
     Column("likes", Integer),
@@ -61,19 +65,19 @@ posts = Table(
 
 comments = Table(
     "comments", metadata,
-    Column("comment_id", String(20), primary_key=True),
+    Column("comment_id", Text, primary_key=True),
     # post_id:          set once the post exists, so the foreign key always holds.
     # missing_post_ref: the (cleaned) post ID while that post is unknown; cleared on re-link.
     # At most one of the two is set.
-    Column("post_id", String(20), ForeignKey("posts.post_id"), nullable=True),
-    Column("missing_post_ref", String(20)),
+    Column("post_id", Text, ForeignKey("posts.post_id"), nullable=True),
+    Column("missing_post_ref", Text),
     Column("author_handle", Text),
     Column("created_at", DateTime(timezone=True)),
     Column("like_count", Integer),
     Column("edited_at", DateTime(timezone=True)),
     # Joined to classifications.text_hash on read; not an FK because a comment exists before
     # its text has been classified.
-    Column("current_text_hash", String(64), nullable=False),
+    Column("current_text_hash", Text, nullable=False),
     Column("current_version_no", Integer, nullable=False),
     Column("is_empty", Boolean, nullable=False, default=False),
     Column("first_delivery_id", Integer, ForeignKey("deliveries.delivery_id")),
@@ -83,11 +87,11 @@ comments = Table(
 comment_versions = Table(
     "comment_versions", metadata,
     Column("version_id", Integer, primary_key=True, autoincrement=True),
-    Column("comment_id", String(20), ForeignKey("comments.comment_id"), nullable=False),
+    Column("comment_id", Text, ForeignKey("comments.comment_id"), nullable=False),
     Column("version_no", Integer, nullable=False),
     Column("text_raw", Text),
     Column("text_clean", Text),
-    Column("text_hash", String(64), nullable=False),
+    Column("text_hash", Text, nullable=False),
     Column("edited_at", DateTime(timezone=True)),
     Column("delivery_id", Integer, ForeignKey("deliveries.delivery_id"), nullable=False),
     Column("seen_at", DateTime(timezone=True), nullable=False),
@@ -97,17 +101,17 @@ comment_versions = Table(
 # One row per normalised comment text (comments.current_text_hash). Lists are stored as JSON text.
 classifications = Table(
     "classifications", metadata,
-    Column("text_hash", String(64), primary_key=True),
+    Column("text_hash", Text, primary_key=True),
     Column("text_masked", Text),                   # the text the LLM saw (personal data masked)
     # final label (model + safety net + consistency rule)
-    Column("topic", String(30), nullable=False),
-    Column("sentiment", String(10), nullable=False),
+    Column("topic", Text, nullable=False),
+    Column("sentiment", Text, nullable=False),
     Column("side_effect_flag", Boolean, nullable=False),
     Column("reason", Text),
     Column("reported_effects", Text),              # JSON list of English terms
     # what the model said
-    Column("llm_topic", String(30)),
-    Column("llm_sentiment", String(10)),
+    Column("llm_topic", Text),
+    Column("llm_sentiment", Text),
     Column("llm_flag", Boolean),
     Column("llm_reason", Text),
     Column("llm_effects", Text),                   # JSON list
@@ -116,10 +120,10 @@ classifications = Table(
     Column("safety_terms", Text),                  # JSON list, e.g. ["müde → SOMNOLENCE"]
     Column("safety_added", Boolean),               # the net turned the flag on
     # bookkeeping
-    Column("status", String(10), nullable=False),  # ok | failed | rule | offline
-    Column("provider", String(20)),
-    Column("model", String(100)),
-    Column("prompt_hash", String(64)),
+    Column("status", Text, nullable=False),  # ok | failed | rule | offline
+    Column("provider", Text),
+    Column("model", Text),
+    Column("prompt_hash", Text),
     Column("attempts", Integer, nullable=False, default=0),
     Column("error", Text),
     Column("classified_at", DateTime(timezone=True)),
@@ -129,12 +133,12 @@ classifications = Table(
 # products.active_ingredient (trimmed, upper-case), so products sharing an ingredient share rows.
 openfda_reactions = Table(
     "openfda_reactions", metadata,
-    Column("ingredient", String(200), primary_key=True),
-    Column("term", String(200), primary_key=True),
+    Column("ingredient", Text, primary_key=True),
+    Column("term", Text, primary_key=True),
     Column("count", Integer, nullable=False),
     Column("rank", Integer, nullable=False),
     Column("is_use_term", Boolean, nullable=False),   # describes use (OFF LABEL USE), not a reaction
-    Column("source", String(10), nullable=False),      # api | snapshot
+    Column("source", Text, nullable=False),      # api | snapshot
     Column("last_updated", Date),                      # openFDA meta.last_updated
     Column("fetched_at", DateTime(timezone=True), nullable=False),
 )
@@ -142,10 +146,10 @@ openfda_reactions = Table(
 # Last fetch attempt per ingredient; drives the weekly refresh.
 openfda_fetches = Table(
     "openfda_fetches", metadata,
-    Column("ingredient", String(200), primary_key=True),
+    Column("ingredient", Text, primary_key=True),
     Column("fetched_at", DateTime(timezone=True), nullable=False),
-    Column("source", String(10)),                      # api | snapshot | None (nothing stored)
-    Column("status", String(10), nullable=False),      # ok | not_found | failed
+    Column("source", Text),                      # api | snapshot | None (nothing stored)
+    Column("status", Text, nullable=False),      # ok | not_found | failed
     Column("last_updated", Date),
     Column("term_count", Integer),
     Column("error", Text),
@@ -155,14 +159,14 @@ data_quality_issues = Table(
     "data_quality_issues", metadata,
     Column("issue_id", Integer, primary_key=True, autoincrement=True),
     # sha256 of delivery, table, record, row, column and issue type: a re-run adds nothing twice.
-    Column("issue_key", String(64), nullable=False, unique=True),
+    Column("issue_key", Text, nullable=False, unique=True),
     Column("delivery_id", Integer, ForeignKey("deliveries.delivery_id"), nullable=False),
-    Column("table_name", String(30)),
-    Column("file", String(100)),
+    Column("table_name", Text),
+    Column("file", Text),
     Column("row_number", Integer),
-    Column("record_id", String(50)),
-    Column("column_name", String(50)),
-    Column("issue_type", String(50), nullable=False),
+    Column("record_id", Text),
+    Column("column_name", Text),
+    Column("issue_type", Text, nullable=False),
     Column("raw_value", Text),
     Column("action", Text),
 )
