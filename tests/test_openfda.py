@@ -193,3 +193,29 @@ def test_committed_snapshot_has_real_responses():
     for response in data["responses"].values():
         last_updated, terms = openfda.parse_response(response)
         assert last_updated is not None and len(terms) == 15
+
+
+@pytest.mark.parametrize("value, offline", [("1", True), ("true", True), ("YES", True), ("on", True),
+                                            ("0", False), ("", False), ("no", False)])
+def test_offline_mode_values(monkeypatch, value, offline):
+    monkeypatch.setenv("OPENFDA_OFFLINE", value)
+    assert openfda.offline_mode() is offline
+
+
+def test_offline_switch_makes_no_request(engine, snapshot, monkeypatch):
+    run(engine, FakeAPI())                                                  # API data from an earlier run
+    monkeypatch.setenv("OPENFDA_OFFLINE", "1")
+    api, sleeps = FakeAPI(), []
+    results = run(engine, api, snapshot, now=NOW + timedelta(days=8), sleeps=sleeps)
+    assert api.calls == [] and sleeps == []
+    assert results["OMEPRAZOLE"]["outcome"] == "kept"
+    assert "offline mode" in results["OMEPRAZOLE"]["error"]
+
+
+def test_offline_switch_uses_the_snapshot(engine, snapshot, monkeypatch):
+    monkeypatch.setenv("OPENFDA_OFFLINE", "1")
+    api = FakeAPI()
+    results = run(engine, api, snapshot)
+    assert api.calls == []
+    assert {r["outcome"] for r in results.values()} == {"snapshot"}
+    assert {r["source"] for r in reactions(engine)} == {"snapshot"}

@@ -8,6 +8,8 @@ Data is refreshed at most once a week. Transient errors are retried with exponen
 the API cannot be reached, known API data is kept; otherwise the saved snapshot of real responses
 (reference/openfda_snapshot.json) is loaded and marked source='snapshot'.
 
+OPENFDA_OFFLINE=1 makes no request at all and goes straight to that fallback (tests, no network).
+
 Refresh the snapshot:  python -m insights.openfda --snapshot ["DOXYLAMINE SUCCINATE" ...]
 """
 from __future__ import annotations
@@ -62,6 +64,11 @@ class NotFound(Exception):
 
 class Unreachable(Exception):
     """The API could not give an answer after all retries."""
+
+
+def offline_mode() -> bool:
+    """OPENFDA_OFFLINE=1/true/yes/on: never call the API (stored data or the snapshot only)."""
+    return os.environ.get("OPENFDA_OFFLINE", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def ingredient_key(name: str | None) -> str | None:
@@ -181,7 +188,7 @@ def refresh(engine: Engine, now: datetime | None = None, max_age: timedelta = MA
         has_api = set(conn.execute(select(db.openfda_reactions.c.ingredient)
                                    .where(db.openfda_reactions.c.source == "api").distinct()).scalars())
     snapshot: dict | None = None
-    api_down: str | None = None
+    api_down: str | None = "offline mode (OPENFDA_OFFLINE)" if offline_mode() else None
     results = []
     for ing in ingredients:
         prev = last.get(ing)
