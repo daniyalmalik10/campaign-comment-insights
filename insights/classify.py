@@ -11,7 +11,7 @@ Providers (one interface, see Provider):
   anthropic  optional. Claude via the official SDK; model LLM_MODEL (default claude-opus-5-5).
   offline    keyword rules, no API key; for tests and demos. Its labels are replaced on the next run
              with a real provider.
-Batches of 25 texts, LLM_CONCURRENCY (default 4) batches in parallel, structured JSON output, every
+Batches of 25 texts (LLM_BATCH_SIZE), LLM_CONCURRENCY (default 4) batches in parallel, structured JSON output, every
 result item validated with pydantic.
 
 A failed batch never loses a comment: its texts are stored with status 'failed', flagged as possible
@@ -44,7 +44,7 @@ from .safety import SENTIMENTS, TOPICS, apply_safety_net, scan
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "classify_comments.md"
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_EFFORT = "low"
-BATCH_SIZE = 25
+BATCH_SIZE = 25                        # LLM_BATCH_SIZE overrides (fewer requests on a daily cap)
 DEFAULT_CONCURRENCY = 4
 MAX_TOKENS = 16000
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -202,8 +202,8 @@ class AnthropicProvider:
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 GEMINI_DEFAULT_MODEL = "gemini-3.5-flash"   # 2.5-flash is closed to new keys
 GEMINI_DEFAULT_RPM = 8                 # below the usual free-tier Flash limit of 10 requests/minute
-GEMINI_MAX_OUTPUT_TOKENS = 16384
-GEMINI_TIMEOUT = 120
+GEMINI_MAX_OUTPUT_TOKENS = 32768       # thinking tokens count too; a cut-off answer fails the whole batch
+GEMINI_TIMEOUT = 300                   # seconds; big batches take minutes, and a retry costs a daily request
 GEMINI_MAX_ATTEMPTS = 5                # per batch: 1 try + 4 retries (backoff 2, 4, 8, 16 s)
 _RESULT_FIELDS = ["id", "topic", "sentiment", "side_effect_flag", "reason", "reported_effects"]
 
@@ -590,7 +590,18 @@ def _quota_row(item: Item, provider, prompt_sha: str, now: datetime, attempts: i
     return row
 
 
-def run(engine: Engine, provider, batch_size: int = BATCH_SIZE, concurrency: int | None = None,
+def batch_size_from_env() -> int:
+    raw = os.environ.get("LLM_BATCH_SIZE") or BATCH_SIZE
+    try:
+        size = int(raw)
+    except ValueError:
+        size = 0
+    if not 1 <= size <= 200:
+        raise ConfigError(f"LLM_BATCH_SIZE must be a number from 1 to 200, got {raw!r}")
+    return size
+
+
+def run(engine: Engine, provider, batch_size: int | None = None, concurrency: int | None = None,
         now: datetime | None = None, max_batches: int | None = None) -> dict:
     """Classify every pending text. Raises ConfigError (after cancelling queued batches) if the
     provider cannot work at all.
@@ -600,6 +611,7 @@ def run(engine: Engine, provider, batch_size: int = BATCH_SIZE, concurrency: int
     max_batches limits how many batches are sent (smoke tests); the rest simply stays pending.
     """
     now = now or datetime.now(timezone.utc)
+    batch_size = batch_size or batch_size_from_env()
     concurrency = concurrency or int(os.environ.get("LLM_CONCURRENCY") or DEFAULT_CONCURRENCY)
     prompt_sha = prompt_hash(provider.prompt)
     with engine.connect() as conn:
