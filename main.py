@@ -1,5 +1,6 @@
 """Process one delivery folder:  python main.py data/delivery_1
 Finish pending classification:   python main.py --classify-only
+Upgrade local labels later:      python main.py --classify-only --relabel-model ollama
 Re-create the outputs only:      python main.py --report-only
 
 Writes output/classified_comments.csv and output/report.html after every run.
@@ -60,7 +61,7 @@ def print_openfda(results: list[dict]) -> None:
         print(f"  {r['ingredient']:{width}}  {detail}")
 
 
-def print_classification(provider, stats: dict) -> None:
+def print_classification(provider, stats: dict, relabel: str | None = None) -> None:
     model = f" ({provider.model})" if getattr(provider, "model", None) else ""
     print(f"Classification with {provider.name}{model}")
     for note in getattr(provider, "notes", []):
@@ -71,6 +72,9 @@ def print_classification(provider, stats: dict) -> None:
     print(f"  texts sent: {stats.get('sent', 0)} in {stats.get('batches', 0)} batches; "
           f"empty/deleted labelled by rule: {stats.get('rule', 0)}")
     print(f"  ok: {stats.get('ok', 0)}, failed (flagged, retried next run): {stats.get('failed', 0)}")
+    if relabel:
+        print(f"  relabel: {stats.get('relabel', 0)} texts with a label from {relabel}*, "
+              f"{stats.get('relabelled', 0)} upgraded, {stats.get('relabel_kept', 0)} kept their label")
     if stats.get("by_model"):
         print("  labelled by: " + ", ".join(f"{m} ({n} text{'s' if n != 1 else ''})"
                                             for m, n in sorted(stats["by_model"].items())))
@@ -107,12 +111,18 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--classify-only", action="store_true",
                       help="no new delivery: classify what is still pending (new, changed or failed texts), "
                            "e.g. after Ctrl+C or a quota stop; then write the CSV and report")
+    ap.add_argument("--relabel-model", metavar="PREFIX",
+                    help="also re-send texts whose label came from a model starting with PREFIX, to the other "
+                         "models only (e.g. ollama: upgrade local labels once the Gemini quota is back); "
+                         "a label is only replaced by a new successful one")
     ap.add_argument("--out", default="output", help="output folder (default: output)")
     args = ap.parse_args(argv)
     if args.folder and (args.report_only or args.classify_only):
         ap.error("--report-only and --classify-only work on the database; give no delivery folder")
     if not args.folder and not args.report_only and not args.classify_only:
         ap.error("give a delivery folder, or --classify-only, or --report-only")
+    if args.relabel_model is not None and (args.report_only or not args.relabel_model.strip()):
+        ap.error("--relabel-model needs a model name prefix and a classifying run (not --report-only)")
 
     engine = db.get_engine()
     db.init_db(engine)
@@ -143,9 +153,9 @@ def classify_pending(engine, args) -> int:
     """Classify every pending text; 0 = done, 130 = Ctrl+C (work so far kept), 2 = no usable LLM."""
     try:
         provider = classify.make_provider(args.llm)
-        print_classification(provider, classify.run(engine, provider))
+        print_classification(provider, classify.run(engine, provider, relabel=args.relabel_model), args.relabel_model)
     except classify.Interrupted as e:
-        print_classification(provider, e.stats)
+        print_classification(provider, e.stats, args.relabel_model)
         print(f"interrupted: {e.stats.get('ok', 0)} texts classified and saved; "
               "continue with: python main.py --classify-only", file=sys.stderr)
         return 130

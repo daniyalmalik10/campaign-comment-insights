@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, false, or_, select
 from sqlalchemy.engine import Connection, Engine
 
 from . import db
@@ -78,6 +78,13 @@ class ProviderPaused(BatchError):
     """The provider is cooling down after repeated errors; the batch was not (or no longer) sent."""
 
     def __init__(self, message: str, sent: bool = False):
+        super().__init__(message, sent)
+
+
+class RelabelKept(BatchError):
+    """A relabel text no other model could take: its earlier label stays (nothing is written)."""
+
+    def __init__(self, message: str = "no other model could relabel it", sent: bool = False):
         super().__init__(message, sent)
 
 
@@ -695,7 +702,17 @@ class ChainProvider:
         self.batch_size = self.providers[0].batch_size
         self.notes = list(notes or [])         # why a provider is not in the chain
         self.events: Counter = Counter()
+        self.relabel_prefix: str | None = None   # set by run() for --relabel-model
+        self.relabel: frozenset[str] = frozenset()   # text hashes being relabelled
         self._lock = threading.Lock()
+
+    def may_label(self, provider, item: Item) -> bool:
+        """A relabel text never goes back to a model matching the prefix it is being relabelled away from."""
+        return not (item.text_hash in self.relabel
+                    and (_label_model(provider) or "").startswith(self.relabel_prefix or ""))
+
+    def _counted(self, items: list[Item]) -> int:
+        return sum(it.text_hash not in self.relabel for it in items)
 
     def _count(self, key: str, n: int) -> None:
         with self._lock:
@@ -706,10 +723,14 @@ class ChainProvider:
         todo = list(items)
         for i, provider in enumerate(self.providers):
             last = i == len(self.providers) - 1
+            held = [it for it in todo if not self.may_label(provider, it)]
+            todo = [it for it in todo if self.may_label(provider, it)]
             if not todo:
-                break
+                todo = held
+                continue
             if not last and not _available(provider):
-                self._count(f"skipped_{provider.name}", len(todo))
+                self._count(f"skipped_{provider.name}", self._counted(todo))
+                todo += held
                 continue
             left: list[Item] = []
             for chunk in (todo[j:j + provider.batch_size] for j in range(0, len(todo), provider.batch_size)):
@@ -722,7 +743,7 @@ class ChainProvider:
                         out.append(Served(provider, chunk, error=e))
                     else:
                         left += chunk
-                        self._count(f"fallback_from_{provider.name}", len(chunk))
+                        self._count(f"fallback_from_{provider.name}", self._counted(chunk))
                     continue
                 good = [it for it in chunk if isinstance(labels[it.comment_id], Label)]
                 bad = [it for it in chunk if not isinstance(labels[it.comment_id], Label)]
@@ -732,8 +753,10 @@ class ChainProvider:
                     out.append(Served(provider, bad, labels={it.comment_id: labels[it.comment_id] for it in bad}))
                 elif bad:
                     left += bad
-                    self._count(f"fallback_from_{provider.name}", len(bad))
-            todo = left
+                    self._count(f"fallback_from_{provider.name}", self._counted(bad))
+            todo = left + held
+        if todo:                                   # relabel texts no remaining model may take
+            out.append(Served(self.providers[-1], todo, error=RelabelKept()))
         return out
 
 
@@ -779,29 +802,34 @@ def make_provider(name: str | None = None) -> Provider:
 
 # ---------------------------------------------------------------- selection
 
-def pending(conn: Connection, provider) -> tuple[list[Item], list[Item], dict[str, int]]:
-    """Texts to classify: (to send, empty/deleted texts, previous attempts per hash).
+def pending(conn: Connection, provider, relabel: str | None = None
+            ) -> tuple[list[Item], list[Item], dict[str, int], set[str]]:
+    """Texts to classify: (to send, empty/deleted texts, previous attempts per hash, relabel hashes).
 
     A text is pending when it has no classification, or its last attempt failed. A real LLM run
-    also replaces labels from the offline keyword provider.
+    also replaces labels from the offline keyword provider. With relabel (a model name prefix such as
+    "ollama"), ok labels from a model whose name starts with it are sent again; the prefix is literal.
     """
     c, v, cl = db.comments, db.comment_versions, db.classifications
     p, cp, pr = db.posts, db.campaigns, db.products
     retry = ["failed"] + (["offline"] if provider.status != "offline" else [])
     stmt = (
         select(c.c.comment_id, c.c.current_text_hash, c.c.is_empty, v.c.text_clean,
-               pr.c.product_name, pr.c.active_ingredient, pr.c.indication, cl.c.attempts)
+               pr.c.product_name, pr.c.active_ingredient, pr.c.indication, cl.c.attempts, cl.c.status)
         .join(v, and_(v.c.comment_id == c.c.comment_id, v.c.version_no == c.c.current_version_no))
         .outerjoin(p, p.c.post_id == c.c.post_id)
         .outerjoin(cp, cp.c.campaign_id == p.c.campaign_id)
         .outerjoin(pr, pr.c.product_id == cp.c.product_id)
         .outerjoin(cl, cl.c.text_hash == c.c.current_text_hash)
-        .where(or_(cl.c.text_hash.is_(None), cl.c.status.in_(retry)))
+        .where(or_(cl.c.text_hash.is_(None), cl.c.status.in_(retry),
+                   and_(cl.c.status == "ok", cl.c.model.startswith(relabel, autoescape=True))
+                   if relabel else false()))
         .order_by(c.c.comment_id)
     )
     send: dict[str, Item] = {}
     empty: dict[str, Item] = {}
     attempts: dict[str, int] = {}
+    relabels: set[str] = set()
     for row in conn.execute(stmt):
         h = row.current_text_hash
         if h in send or h in empty:
@@ -810,7 +838,9 @@ def pending(conn: Connection, provider) -> tuple[list[Item], list[Item], dict[st
         item = Item(h, row.comment_id, masked, row.product_name, row.active_ingredient, row.indication)
         (empty if row.is_empty else send)[h] = item
         attempts[h] = row.attempts or 0
-    return list(send.values()), list(empty.values()), attempts
+        if row.status == "ok":
+            relabels.add(h)
+    return list(send.values()), list(empty.values()), attempts, relabels
 
 
 # ---------------------------------------------------------------- results -> rows
@@ -891,7 +921,7 @@ class Interrupted(KeyboardInterrupt):
 
 
 def run(engine: Engine, provider, batch_size: int | None = None, concurrency: int | None = None,
-        now: datetime | None = None, max_batches: int | None = None) -> dict:
+        now: datetime | None = None, max_batches: int | None = None, relabel: str | None = None) -> dict:
     """Classify every pending text. Raises ConfigError (after cancelling queued batches) if the
     provider cannot work at all.
 
@@ -904,15 +934,24 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
     batches are cancelled and their texts stored as failed + flagged (retried next run). A batch the
     provider did not send (Gemini cooling down) is stored the same way without counting an attempt.
     max_batches limits how many batches are sent (smoke tests); the rest simply stays pending.
+
+    relabel (a model name prefix, e.g. "ollama") also re-sends texts whose ok label came from such a
+    model, to the other models only. A relabel can only upgrade: if no other model labels the text, its
+    earlier label stays as it was (stat relabel_kept).
     """
     now = now or datetime.now(timezone.utc)
     batch_size = batch_size or getattr(provider, "batch_size", None) or BATCH_SIZE
     concurrency = concurrency or int(os.environ.get("LLM_CONCURRENCY") or DEFAULT_CONCURRENCY)
     prompt_sha = prompt_hash(provider.prompt)
+    relabel = relabel if _check_relabel(provider, relabel) else None
     with engine.connect() as conn:
-        to_send, empty, attempts = pending(conn, provider)
+        to_send, empty, attempts, relabels = pending(conn, provider, relabel)
+    if isinstance(provider, ChainProvider):
+        provider.relabel_prefix, provider.relabel = relabel, frozenset(relabels)
 
     stats: Counter = Counter(pending=len(to_send), rule=len(empty))
+    if relabel:
+        stats["relabel"] = len(relabels)
     if empty:
         _write(engine, [_rule_row(i, provider, prompt_sha, now) for i in empty])
 
@@ -933,12 +972,18 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
                 state["stop"] = e
             this = e if isinstance(e, StopRun) else state["stop"]
             sent = isinstance(e, StopRun) and e.sent
-            stats[this.stat] += 0 if sent else len(batch)     # texts not sent because of the stop
-            stats["failed"] += len(batch)
-            stats["flagged"] += len(batch)
             if sent:
                 stats["batches"] += 1
                 stats["sent"] += len(batch)
+            kept = sum(i.text_hash in relabels for i in batch)
+            if kept:                                          # relabel texts keep their earlier label
+                stats["relabel_kept"] += kept
+                batch = [i for i in batch if i.text_hash not in relabels]
+                if not batch:
+                    return
+            stats[this.stat] += 0 if sent else len(batch)     # texts not sent because of the stop
+            stats["failed"] += len(batch)
+            stats["flagged"] += len(batch)
             _write(engine, [_stopped_row(i, this, provider, prompt_sha, now, attempts.get(i.text_hash, 0) + sent)
                             for i in batch])
             return
@@ -949,7 +994,7 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
         parts = raw if isinstance(raw, ChainResult) else [_served(provider, batch, raw)]
         rows = []
         for part in parts:
-            rows += _part_rows(part, attempts, prompt_sha, now, stats, by_model)
+            rows += _part_rows(part, attempts, prompt_sha, now, stats, by_model, relabels)
         _write(engine, rows)
 
     pool = ThreadPoolExecutor(max_workers=max(1, concurrency))
@@ -988,6 +1033,17 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
     return _finish(stats, provider, by_model)
 
 
+def _check_relabel(provider, prefix: str | None) -> bool:
+    """True when relabelling applies; ConfigError when no model other than PREFIX's could do it."""
+    if not prefix:
+        return False
+    models = [_label_model(p) or p.name for p in getattr(provider, "providers", [provider])]
+    if all(m.startswith(prefix) for m in models):
+        raise ConfigError(f"--relabel-model {prefix}: every model in this run ({', '.join(models)}) starts "
+                          f"with {prefix!r}; relabelling needs another model (e.g. Gemini with its quota back)")
+    return True
+
+
 @contextmanager
 def _sigint_deferred():
     """Hold back Ctrl+C for a moment and raise it afterwards (main thread with the default handler only)."""
@@ -1024,22 +1080,30 @@ def _served(provider, batch: list[Item], raw) -> Served:
 
 
 def _part_rows(part: Served, attempts: dict, prompt_sha: str, now: datetime, stats: Counter,
-               by_model: Counter) -> list[dict]:
-    """Rows for one Served part, tagged with the provider and model that produced them."""
+               by_model: Counter, relabels: set[str] | frozenset[str] = frozenset()) -> list[dict]:
+    """Rows for one Served part, tagged with the provider and model that produced them.
+
+    A relabel text gets a row only for a new ok label; otherwise its earlier label stays untouched.
+    """
     sent = part.sent
     if sent:
         stats["batches"] += 1
         stats["sent"] += len(part.items)
-    else:
-        stats["not_sent"] += len(part.items)               # provider paused: no request, no attempt
+    else:                                                  # provider paused: no request, no attempt
+        stats["not_sent"] += sum(i.text_hash not in relabels for i in part.items)
     error = f"{type(part.error).__name__}: {part.error}" if part.error is not None else None
     rows = []
     for item in part.items:
         tries = attempts.get(item.text_hash, 0) + sent
         res = error if error is not None else part.labels[item.comment_id]
+        if item.text_hash in relabels and not isinstance(res, Label):
+            stats["relabel_kept"] += 1
+            continue
         if isinstance(res, Label):
             row = _ok_row(item, res, part.provider, prompt_sha, now, tries)
             stats["ok"] += 1
+            if item.text_hash in relabels:
+                stats["relabelled"] += 1
             by_model[row["model"]] += 1
             stats["safety_added"] += row["safety_added"]
             stats["flagged"] += row["side_effect_flag"]
