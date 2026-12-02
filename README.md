@@ -71,6 +71,8 @@ cannot do. With only one of them available it uses that one. See
 |---|---|
 | `python main.py data/delivery_1` | load, clean, enrich, classify one delivery folder; write CSV + report |
 | `python main.py data/delivery_2` | the same for the next delivery (any future folder works the same way) |
+| `python main.py --classify-only` | no new delivery: label only what is still pending (new, changed or failed), e.g. after Ctrl+C or a quota stop |
+| `python main.py --classify-only --relabel-model ollama` | also re-send texts the local model labelled, to Gemini only, once its quota is back |
 | `python main.py --report-only` | rebuild the CSV and report from the database, no LLM call |
 | `python main.py data/delivery_1 --llm ollama` | one provider only: `auto` (default), `gemini`, `ollama`, `offline` (keyword rules, demos/tests), `anthropic` |
 | `python scripts/evaluate.py` | bonus A: compare with `data/labelled_sample.csv`, write `output/evaluation.md` |
@@ -167,10 +169,23 @@ flowchart LR
    - It uses the same prompt file, the same user message and the same JSON schema. Ollama's `format`
      forces valid JSON.
    - It gets the same validation and the same safety net.
-3. **Every label records its model** (`classifications.provider` / `model`). The report shows the model
-   on each review item and the totals per model. `scripts/evaluate.py` reports agreement per model.
+3. **Every label records its model** (`classifications.provider` / `model`): `gemini-3.5-flash` or
+   `ollama/qwen2.5:7b`. The report header says "Labelled by: gemini-3.5-flash (n texts) ·
+   ollama/qwen2.5:7b (m texts)", and each review item shows its model. `scripts/evaluate.py` reports
+   agreement per model.
 4. **Nothing is lost if both fail.** The texts are stored as failed, flagged for review and retried next
    run.
+5. **Runs can stop and resume at any point.** Each batch is committed on its own as soon as it is
+   labelled. On Ctrl+C no new request starts, the batches already in flight are awaited and saved, and
+   the run exits with code 130. A crash or a quota stop keeps everything done so far as well.
+   `python main.py --classify-only` then sends only what is still pending.
+6. **Local labels can be upgraded later.** `python main.py --classify-only --relabel-model ollama`
+   re-sends the texts whose label came from a model starting with `ollama`, **to the other models
+   only** (here: Gemini).
+   - A label is only replaced by a new successful one: if Gemini is paused or out of quota, the local
+     label simply stays.
+   - New or failed texts in the same run still use the whole chain.
+   - The prefix is matched literally.
 
 **Why this is the right trade-off:**
 - **Free and always finishes:** no payment, no quota left to run out.
@@ -461,6 +476,8 @@ How well this works is measured in [output/evaluation.md](output/evaluation.md) 
 - **LLM only for new or changed texts.** A text is sent only if its hash has no label yet, or its last
   attempt failed. A re-run makes **no LLM call**. Whitespace-only edits make none either, and an older
   export cannot overwrite a newer edit.
+- **Classification is saved batch by batch,** separately from the load. An interrupted run loses only
+  the requests in flight that never answered; `python main.py --classify-only` finishes the rest.
 - **Orphans** waiting for their post are linked when it arrives.
 - **openFDA** is refreshed only if the stored data is older than a week.
 - **Outputs**: the CSV and the report are rebuilt from the whole database every run, so they always
@@ -519,7 +536,7 @@ in `.env`. Ollama is not a compose service, because a model inside Docker on a M
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                      # 324 tests, about 3 s, no network, no Ollama needed
+pytest                      # 342 tests, about 5 s, no network, no Ollama needed
 ruff check .
 TEST_DATABASE_URL=postgresql+psycopg://user@host/db pytest   # the same suite on PostgreSQL
 ```
@@ -535,7 +552,9 @@ for the LLM. [tests/test_pipeline.py](tests/test_pipeline.py) runs whole deliver
 - an edited-away side effect staying in review;
 - a failing LLM flagging everything;
 - HTTP 429 retries;
-- a used-up daily quota stopping without waiting.
+- a used-up daily quota stopping without waiting;
+- Ctrl+C after the first batch keeping that batch (and the batches in flight), then `--classify-only`
+  sending only the rest.
 
 [tests/test_ollama.py](tests/test_ollama.py) and [tests/test_chain.py](tests/test_chain.py) fake both HTTP
 APIs and cover:
@@ -545,7 +564,12 @@ APIs and cover:
 - the daily quota switching Gemini off without stopping the run;
 - a text missing from Gemini's answer going to Ollama;
 - both providers failing;
-- the model tag in the report.
+- the model tag in the report, and per row: Gemini for the first batch, Ollama for the rest.
+
+[tests/test_relabel.py](tests/test_relabel.py) covers `--relabel-model ollama`:
+- only the texts the local model labelled are re-sent, and only to Gemini;
+- a failing or out-of-quota Gemini leaves those labels untouched;
+- the prefix is matched literally (`%` and `_` are not wildcards).
 
 ---
 
@@ -562,8 +586,9 @@ APIs and cover:
   model runs locally.
 - **Better openFDA matching.** Filter by route (topical for the cream) and exclude reports where the
   ingredient is not the suspect drug. Add EU data for a German market.
-- **Upgrade local labels later.** Re-send texts labelled by the local model to Gemini when quota is spare
-  (for example at night), so the stronger model gets the last word where it is available.
+- **Upgrade local labels automatically.** Run `--classify-only --relabel-model ollama` on a schedule
+  after Gemini's quota resets (08:00 UTC), so the stronger model gets the last word without anyone
+  remembering to do it.
 - **Schema migrations** (Alembic) and **CI** (GitHub Actions running the suite on SQLite and PostgreSQL).
 - **Tell the data provider.** Send a short data-quality summary back with each delivery: missing posts,
   conflicting duplicates and date formats, so the exports get better at the source.
