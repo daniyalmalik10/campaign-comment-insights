@@ -115,9 +115,13 @@ footer { color: var(--muted); font-size: .8rem; text-align: center; padding: 8px
     <div class="tile"><b>{{ headline.orphans }}</b><span>comments on unknown posts</span></div>
     <div class="tile{{ ' alert' if headline.failed or headline.not_classified }}"><b>{{ headline.failed + headline.not_classified }}</b><span>not classified (failed or pending)</span></div>
     <div class="tile"><b>{{ headline.issues }}</b><span>data-quality issues logged</span></div>
+    <div class="tile"><b>{{ headline.no_model_call.values() | sum }}</b><span>comments labelled without a model call</span></div>
   </div>
   {% if headline.by_model %}
   <p class="note" style="margin-top:10px">Labelled by: {% for m, n in headline.by_model.items() %}{{ m }} ({{ "{:,}".format(n) }} text{{ "s" if n != 1 }}){{ " · " if not loop.last }}{% endfor %}.</p>
+  {% endif %}
+  {% if headline.no_model_call %}
+  <p class="note" style="margin-top:10px">Without a model call: {{ headline.no_model_call.get("rule", 0) }} by rules (emoji only, @-mentions, pleasantries), {{ headline.no_model_call.get("dedup", 0) }} near-duplicates of a labelled text (safety net run on each), {{ headline.no_model_call.get("empty", 0) }} empty or deleted.</p>
   {% endif %}
   {% if headline.offline %}
   <p class="note" style="margin-top:10px">{{ headline.offline }} texts carry offline keyword labels (no LLM); they are re-classified on the next LLM run.</p>
@@ -248,12 +252,12 @@ footer { color: var(--muted); font-size: .8rem; text-align: center; padding: 8px
 <section id="deliveries">
   <h2>Delivery history</h2>
   <div class="scroll"><table>
-    <thead><tr><th>Delivery</th><th>First loaded</th><th>Last loaded</th><th>Rows read</th><th class="num">New comments</th><th class="num">Edited</th><th class="num">Issues</th></tr></thead>
+    <thead><tr><th>Delivery</th><th>First loaded</th><th>Last loaded</th><th>Rows read</th><th class="num">New comments</th><th class="num">Edited</th><th class="num">Issues</th><th class="num">Texts sent to a model</th><th class="num">Without a model call</th></tr></thead>
     <tbody>
     {% for d in deliveries %}
       <tr><td>{{ d.name }}</td><td>{{ d.first_loaded | date("%Y-%m-%d %H:%M") }}</td><td>{{ d.last_loaded | date("%Y-%m-%d %H:%M") }}</td>
         <td>{% for k, n in d.rows.items() %}{{ k }} {{ n }}{{ ', ' if not loop.last }}{% endfor %}</td>
-        <td class="num">{{ d.new_comments }}</td><td class="num">{{ d.edited }}</td><td class="num">{{ d.issues }}</td></tr>
+        <td class="num">{{ d.new_comments }}</td><td class="num">{{ d.edited }}</td><td class="num">{{ d.issues }}</td><td class="num">{{ d.sent_to_model }}</td><td class="num">{{ d.no_model_call }}</td></tr>
     {% endfor %}
     </tbody>
   </table></div>

@@ -305,6 +305,8 @@ def headline(conn: Connection, rows: list[CommentRow], review: list[ReviewItem])
         "failed": sum(lab["status"] == "failed" for lab in labels),
         "not_classified": sum(r.cls is None for r in rows),
         "offline": sum(lab["status"] == "offline" for lab in labels),
+        "no_model_call": dict(Counter(r.cls["label_source"] for r in rows
+                                      if r.cls and r.cls.get("label_source") in NO_MODEL_CALL)),
         "by_model": dict(Counter(m for m in map(_labelled_by, rows) if m).most_common()),
         "orphans": sum(not r.on_known_post for r in rows),
         "empty": sum(r.is_empty for r in rows),
@@ -328,8 +330,18 @@ def quality_log(conn: Connection, examples: int = 5) -> list[dict]:
     return list(groups.values())
 
 
+NO_MODEL_CALL = ("rule", "dedup", "empty")     # label_source values that needed no model call
+
+
 def delivery_history(conn: Connection) -> list[dict]:
     d, c, v, q = db.deliveries, db.comments, db.comment_versions, db.data_quality_issues
+    cl = db.classifications
+    first_seen = (select(v.c.text_hash, func.min(v.c.delivery_id).label("delivery_id"))
+                  .group_by(v.c.text_hash).subquery())
+    by_source: dict[int, Counter] = {}
+    for delivery_id, source in conn.execute(select(first_seen.c.delivery_id, cl.c.label_source)
+                                            .join(cl, cl.c.text_hash == first_seen.c.text_hash)):
+        by_source.setdefault(delivery_id, Counter())[source] += 1
     new_comments = dict(conn.execute(select(c.c.first_delivery_id, func.count()).group_by(c.c.first_delivery_id)).all())
     new_versions = dict(conn.execute(select(v.c.delivery_id, func.count()).where(v.c.version_no > 1)
                                      .group_by(v.c.delivery_id)).all())
@@ -344,5 +356,7 @@ def delivery_history(conn: Connection) -> list[dict]:
                     "last_loaded": r["last_loaded_at"], "rows": counts,
                     "new_comments": new_comments.get(r["delivery_id"], 0),
                     "edited": new_versions.get(r["delivery_id"], 0),
-                    "issues": issues.get(r["delivery_id"], 0)})
+                    "issues": issues.get(r["delivery_id"], 0),
+                    "sent_to_model": by_source.get(r["delivery_id"], Counter())["llm"],
+                    "no_model_call": sum(by_source.get(r["delivery_id"], Counter())[s] for s in NO_MODEL_CALL)})
     return out

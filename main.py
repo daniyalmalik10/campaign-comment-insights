@@ -75,6 +75,12 @@ def print_classification(provider, stats: dict, relabel: str | None = None) -> N
     if relabel:
         print(f"  relabel: {stats.get('relabel', 0)} texts with a label from {relabel}*, "
               f"{stats.get('relabelled', 0)} upgraded, {stats.get('relabel_kept', 0)} kept their label")
+    saved = stats.get("rules", 0) + stats.get("dedup", 0) + stats.get("dedup_earlier", 0)
+    if saved:
+        print(f"  without a model call: {stats.get('rules', 0)} by rules, "
+              f"{stats.get('dedup', 0) + stats.get('dedup_earlier', 0)} near-duplicates "
+              f"({stats.get('dedup_earlier', 0)} of them from earlier labels), {stats.get('rule', 0)} empty; "
+              f"texts sent: {stats.get('sent', 0)}; requests saved: {stats.get('requests_saved', 0)}")
     if stats.get("by_model"):
         print("  labelled by: " + ", ".join(f"{m} ({n} text{'s' if n != 1 else ''})"
                                             for m, n in sorted(stats["by_model"].items())))

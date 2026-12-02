@@ -143,3 +143,36 @@ def test_without_relabel_a_local_label_is_copied(engine, load):
     load("d2", [comment("CMT-2", "hilft super!!")])
     g, o = FakeSession(gemini_ok), OllamaSession(ollama_ok)
     assert run(engine, chain(g, o))["dedup_earlier"] == 1 and g.calls == [] and o.calls == []
+
+
+# ---------------------------------------------------------------- savings in the summary and the report
+
+def test_savings_in_run_summary_headline_and_delivery_table(engine, load, tmp_path, capsys):
+    import main
+    from insights import report
+    from insights import results as R
+
+    load("d1", [comment("CMT-1", "Hilft gut"), comment("CMT-2", "hilft gut!!"), comment("CMT-3", "😍😍"),
+                comment("CMT-4", "  ")])
+    p = ollama(OllamaSession(ollama_ok))
+    main.print_classification(p, run(engine, p))
+    load("d2", [comment("CMT-5", "HILFT GUT"), comment("CMT-6", "Mir ist übel")])
+    p = ollama(OllamaSession(ollama_ok))
+    stats = run(engine, p)
+    main.print_classification(p, stats)
+    out = capsys.readouterr().out
+    assert "without a model call: 1 by rules, 1 near-duplicates (0 of them from earlier labels), 1 empty; " \
+           "texts sent: 1; requests saved: 0" in out
+    assert "without a model call: 0 by rules, 1 near-duplicates (1 of them from earlier labels)" in out
+
+    with engine.connect() as conn:
+        rows = R.comment_rows(conn)
+        head = R.headline(conn, rows, R.review_items(conn, rows))
+        history = {d["name"]: d for d in R.delivery_history(conn)}
+    assert head["no_model_call"] == {"dedup": 2, "rule": 1, "empty": 1}
+    assert (history["d1"]["sent_to_model"], history["d1"]["no_model_call"]) == (1, 3)
+    assert (history["d2"]["sent_to_model"], history["d2"]["no_model_call"]) == (1, 1)
+    report.write_outputs(engine, tmp_path / "out")
+    html = (tmp_path / "out" / "report.html").read_text(encoding="utf-8")
+    assert "<b>4</b><span>comments labelled without a model call</span>" in html
+    assert "Without a model call: 1 by rules" in html and "<th class=\"num\">Without a model call</th>" in html
