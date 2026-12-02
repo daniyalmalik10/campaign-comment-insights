@@ -16,7 +16,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-TOPICS = ("effect", "side_effect", "price_availability", "usage_question", "other", "spam")
 SENTIMENTS = ("positive", "neutral", "negative")
 
 # (regex, English term). Matched case-insensitively against the cleaned comment text.

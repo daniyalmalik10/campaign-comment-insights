@@ -3,11 +3,12 @@ import json
 import re
 from pathlib import Path
 
-from insights.classify import quote_matches
+from insights.classify import load_prompt, quote_matches
+from insights.topics import TOPIC_NAMES
 
 ROOT = Path(__file__).resolve().parent.parent
-PROMPT = (ROOT / "prompts" / "classify_comments.md").read_text(encoding="utf-8")
-TOPICS = {"effect", "side_effect", "price_availability", "usage_question", "other", "spam"}
+PROMPT = load_prompt()                       # the file with the topics filled in from insights/topics.py
+TOPICS = set(TOPIC_NAMES)
 SENTIMENTS = {"positive", "neutral", "negative"}
 FIELDS = {"id", "quote", "topic", "sentiment", "side_effect_flag", "reason", "reported_effects"}
 

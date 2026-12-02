@@ -8,7 +8,8 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoes
 from sqlalchemy.engine import Connection, Engine
 
 from . import results as R
-from .safety import SENTIMENTS, TOPICS
+from .safety import SENTIMENTS
+from .topics import TOPIC_NAMES
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 TEMPLATE = "report.html.j2"
@@ -23,7 +24,7 @@ def build_context(conn: Connection, now: datetime | None = None, rows: list[R.Co
         "generated_at": now or datetime.now(timezone.utc),
         "headline": R.headline(conn, rows, review),
         "sentiments": SENTIMENTS,
-        "topics": TOPICS,
+        "topics": TOPIC_NAMES,
         "campaigns": R.sentiment_per_campaign(rows),
         "products": R.side_effects_per_product(conn, rows),
         "topics_per_product": R.topics_per_product(rows),

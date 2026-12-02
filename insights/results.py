@@ -18,7 +18,8 @@ from sqlalchemy.engine import Connection
 from . import db
 from .clean import redact_pii
 from .openfda import ingredient_key
-from .safety import SENTIMENTS, TOPICS, scan
+from .safety import SENTIMENTS, scan
+from .topics import TOPIC_NAMES
 
 CSV_COLUMNS = ["comment_id", "topic", "sentiment", "side_effect_flag", "reason"]
 NOT_CLASSIFIED_REASON = "Not classified yet; flagged for human review."
@@ -247,7 +248,7 @@ def topics_per_product(rows: list[CommentRow]) -> list[dict]:
                                                      "counts": Counter(), "total": 0})
         g["counts"][r.label["topic"]] += 1
         g["total"] += 1
-    return [{"product": g["product"], "total": g["total"], "counts": [g["counts"][t] for t in TOPICS]}
+    return [{"product": g["product"], "total": g["total"], "counts": [g["counts"][t] for t in TOPIC_NAMES]}
             for g in sorted(groups.values(), key=lambda g: g["product"])]
 
 

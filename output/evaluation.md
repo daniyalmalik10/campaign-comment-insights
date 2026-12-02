@@ -2,7 +2,7 @@
 
 The sample (`data/labelled_sample.csv`) is a hand-checked sample produced by our data generator, not labels from the client's team, so this is a sanity check rather than an independent benchmark.
 
-Generated 2026-12-02 22:00 UTC by `scripts/evaluate.py` from the pipeline database. 20 of 20 sample comments classified; labels from: gemini / gemini-3.5-flash (14), ollama / ollama/qwen2.5:7b (6); prompt 2ec594db6f1e.
+Generated 2026-12-02 22:05 UTC by `scripts/evaluate.py` from the pipeline database. 20 of 20 sample comments classified; labels from: gemini / gemini-3.5-flash (14), ollama / ollama/qwen2.5:7b (6); prompt 2ec594db6f1e.
 
 ## Agreement
 
@@ -34,14 +34,14 @@ The safety net added no side effect the model had missed in this sample.
 
 Rows: sample label. Columns: our label. Diagonal = agreement.
 
-| sample \ ours | effect | side_effect | price_availability | usage_question | other | spam |
+| sample \ ours | side_effect | spam | effect | price_availability | usage_question | other |
 |---|---:|---:|---:|---:|---:|---:|
-| effect | **3** | · | · | · | · | · |
-| side_effect | · | **9** | · | · | · | · |
-| price_availability | · | · | **2** | · | · | · |
-| usage_question | · | · | · | **2** | · | · |
-| other | · | · | · | · | **2** | · |
-| spam | · | · | · | · | · | **2** |
+| side_effect | **9** | · | · | · | · | · |
+| spam | · | **2** | · | · | · | · |
+| effect | · | · | **3** | · | · | · |
+| price_availability | · | · | · | **2** | · | · |
+| usage_question | · | · | · | · | **2** | · |
+| other | · | · | · | · | · | **2** |
 
 ### Sentiment
 

@@ -52,7 +52,8 @@ from sqlalchemy.engine import Connection, Engine
 from . import db
 from .clean import redact_pii
 from .prefilter import label_key, rule_label
-from .safety import SENTIMENTS, TOPICS, apply_safety_net, scan
+from .safety import SENTIMENTS, apply_safety_net, scan
+from .topics import TOPIC_NAMES, topic_list, topic_table
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "classify_comments.md"
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -150,7 +151,7 @@ class Label(BaseModel):
 
     id: str
     quote: str = ""    # start of the comment, copied by the model; checked in _validate, not stored
-    topic: Literal["effect", "side_effect", "price_availability", "usage_question", "other", "spam"]
+    topic: Literal[TOPIC_NAMES]   # from insights/topics.py
     sentiment: Literal["positive", "neutral", "negative"]
     side_effect_flag: bool
     reason: str = Field(min_length=1)
@@ -167,7 +168,7 @@ OUTPUT_SCHEMA = {
                 "properties": {
                     "id": {"type": "string"},
                     "quote": {"type": "string"},
-                    "topic": {"type": "string", "enum": list(TOPICS)},
+                    "topic": {"type": "string", "enum": list(TOPIC_NAMES)},
                     "sentiment": {"type": "string", "enum": list(SENTIMENTS)},
                     "side_effect_flag": {"type": "boolean"},
                     "reason": {"type": "string"},
@@ -199,7 +200,9 @@ class Item:
 
 
 def load_prompt(path: Path = PROMPT_PATH) -> str:
-    return path.read_text(encoding="utf-8")
+    """The prompt file with the topic table and list filled in from insights/topics.py."""
+    text = path.read_text(encoding="utf-8")
+    return text.replace("{{TOPIC_TABLE}}", topic_table()).replace("{{TOPIC_LIST}}", topic_list())
 
 
 def prompt_hash(prompt: str) -> str:
@@ -309,7 +312,7 @@ GEMINI_SCHEMA = {
                 "properties": {
                     "id": {"type": "STRING"},
                     "quote": {"type": "STRING"},
-                    "topic": {"type": "STRING", "enum": list(TOPICS)},
+                    "topic": {"type": "STRING", "enum": list(TOPIC_NAMES)},
                     "sentiment": {"type": "STRING", "enum": list(SENTIMENTS)},
                     "side_effect_flag": {"type": "BOOLEAN"},
                     "reason": {"type": "STRING"},

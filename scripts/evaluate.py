@@ -27,7 +27,8 @@ from sqlalchemy.engine import Connection  # noqa: E402
 
 from insights import db  # noqa: E402
 from insights.clean import clean_text, text_hash  # noqa: E402
-from insights.safety import SENTIMENTS, TOPICS  # noqa: E402
+from insights.safety import SENTIMENTS  # noqa: E402
+from insights.topics import TOPIC_NAMES  # noqa: E402
 
 SAMPLE = ROOT / "data" / "labelled_sample.csv"
 OUT = ROOT / "output" / "evaluation.md"
@@ -205,7 +206,7 @@ def render_markdown(pairs: list[Pair], m: dict, now: datetime | None = None) -> 
         out.append(f"Caught only by the safety net: {', '.join(m['net_caught'])}.")
     else:
         out.append("The safety net added no side effect the model had missed in this sample.")
-    out += ["", *_confusion("Topic", TOPICS, m["topic_confusion"]),
+    out += ["", *_confusion("Topic", TOPIC_NAMES, m["topic_confusion"]),
             *_confusion("Sentiment", SENTIMENTS, m["sentiment_confusion"])]
 
     diffs = [p for p in pairs if p.differs()]

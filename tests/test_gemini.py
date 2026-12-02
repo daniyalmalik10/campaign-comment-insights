@@ -12,6 +12,7 @@ from insights.classify import (
     QUOTA_REASON, ConfigError, DailyQuotaExceeded, GeminiProvider, OfflineProvider, ProviderPaused, Throttle, run,
 )
 from conftest import quoted_response
+from insights.topics import TOPIC_NAMES
 from test_classify import by_comment, comment, label, rows
 
 KEY = "test-key-123"
@@ -120,7 +121,7 @@ def test_request_shape_key_only_in_header(engine, load):
     assert body["systemInstruction"] == {"parts": [{"text": "PROMPT"}]}
     cfg = body["generationConfig"]
     assert cfg["temperature"] == 0 and cfg["responseMimeType"] == "application/json"
-    assert cfg["responseSchema"]["properties"]["results"]["items"]["properties"]["topic"]["enum"] == list(classify.TOPICS)
+    assert cfg["responseSchema"]["properties"]["results"]["items"]["properties"]["topic"]["enum"] == list(TOPIC_NAMES)
     assert {s["category"]: s["threshold"] for s in body["safetySettings"]} == {
         "HARM_CATEGORY_HARASSMENT": "BLOCK_NONE", "HARM_CATEGORY_HATE_SPEECH": "BLOCK_NONE",
         "HARM_CATEGORY_SEXUALLY_EXPLICIT": "BLOCK_NONE", "HARM_CATEGORY_DANGEROUS_CONTENT": "BLOCK_NONE"}

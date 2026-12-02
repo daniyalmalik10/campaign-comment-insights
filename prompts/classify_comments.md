@@ -65,14 +65,7 @@ If a comment sits between these two lists, flag it.
 
 Pick exactly one topic. If `side_effect_flag` is `true`, the topic is always `side_effect`.
 
-| Topic | Use it for |
-|---|---|
-| `side_effect` | Any possible side effect from the list above. **Wins over every other topic.** |
-| `spam` | Content unrelated to the product: ads, scams, links, follow-for-follow, crypto, dating. |
-| `effect` | Whether and how well the product works (good or bad), without a side effect. |
-| `price_availability` | Price, discounts, pack sizes, where to buy, out of stock, other countries. |
-| `usage_question` | How, when, how long, with what, or by whom the product may be used. |
-| `other` | Everything else: reactions to the ad, tagging friends, emojis only, off-topic remarks. |
+{{TOPIC_TABLE}}
 
 If a comment covers several topics but no side effect, pick its main point.
 
@@ -98,7 +91,7 @@ Return only JSON, without any other text, in this shape:
 - `quote`: the first five words of that comment's `text` (the whole text if shorter), copied exactly,
   without correcting anything. It proves the answer belongs to that comment; a wrong quote discards the
   whole batch.
-- `topic`: `effect`, `side_effect`, `price_availability`, `usage_question`, `other` or `spam`.
+- `topic`: {{TOPIC_LIST}}.
 - `sentiment`: `positive`, `neutral` or `negative`.
 - `side_effect_flag`: `true` or `false`. `true` if and only if `topic` is `side_effect`.
 - `reason`: one short English sentence (at most 25 words) explaining the decision, especially why a

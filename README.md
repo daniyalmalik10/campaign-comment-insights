@@ -47,18 +47,19 @@ Each run writes:
 2. [How it works](#how-it-works)
 3. [Decisions and trade-offs](#decisions-and-trade-offs)
 4. [Which model labels a comment](#which-model-labels-a-comment)
-5. [Fewer model calls](#fewer-model-calls)
-6. [Database](#database)
-7. [Data problems: what I found, what I did, and why](#data-problems-what-i-found-what-i-did-and-why)
-8. [Comments that point to posts that do not exist](#comments-that-point-to-posts-that-do-not-exist)
-9. [openFDA: how it is used and its limits](#openfda-how-it-is-used-and-its-limits)
-10. [The side-effect rule: how it is enforced](#the-side-effect-rule-how-it-is-enforced)
-11. [What happens on a new delivery](#what-happens-on-a-new-delivery)
-12. [Results of the last run](#results-of-the-last-run)
-13. [Bonuses](#bonuses)
-14. [Tests](#tests)
-15. [What this means for a real pharma client](#what-this-means-for-a-real-pharma-client)
-16. [What I would do next](#what-i-would-do-next)
+5. [How to add a topic](#how-to-add-a-topic)
+6. [Fewer model calls](#fewer-model-calls)
+7. [Database](#database)
+8. [Data problems: what I found, what I did, and why](#data-problems-what-i-found-what-i-did-and-why)
+9. [Comments that point to posts that do not exist](#comments-that-point-to-posts-that-do-not-exist)
+10. [openFDA: how it is used and its limits](#openfda-how-it-is-used-and-its-limits)
+11. [The side-effect rule: how it is enforced](#the-side-effect-rule-how-it-is-enforced)
+12. [What happens on a new delivery](#what-happens-on-a-new-delivery)
+13. [Results of the last run](#results-of-the-last-run)
+14. [Bonuses](#bonuses)
+15. [Tests](#tests)
+16. [What this means for a real pharma client](#what-this-means-for-a-real-pharma-client)
+17. [What I would do next](#what-i-would-do-next)
 
 More detail: [docs/llm.md](docs/llm.md) · [docs/side-effects.md](docs/side-effects.md) ·
 [docs/openfda.md](docs/openfda.md) · [docs/testing.md](docs/testing.md) ·
@@ -173,6 +174,23 @@ The local model is weaker, which the safety net makes up for: on 60 texts Gemini
 model agreed on the side-effect flag for 56 alone and **60 after the safety net**. For a real client I
 would pay for a tier: free tiers have no service level and are no place for health data.
 **Details, the diagram and the numbers: [docs/llm.md](docs/llm.md).**
+
+---
+
+## How to add a topic
+
+The topics are defined once, in [insights/topics.py](insights/topics.py): a name and what the model
+should use it for. To add one, add one line there:
+
+```python
+    "dosage": "How much to take, how often, or the maximum daily amount.",
+```
+
+The prompt's topic table and output rules, both response schemas, the validation, the report's
+"Topics per product" columns and the evaluation all read it. Then run `pytest`:
+[tests/test_topics.py](tests/test_topics.py) fails if anything drifts from that dict, including a second
+hard-coded topic list anywhere in the code, prompt or tests. Comments that are already labelled are not
+re-sent; to label them again with the new topic, use `--redo-model` (see [docs/llm.md](docs/llm.md)).
 
 ---
 

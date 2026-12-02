@@ -19,6 +19,7 @@ from conftest import engine_url, make_engine
 from insights import classify, db, openfda
 from insights import results as R
 from insights.classify import QUOTA_REASON, GeminiProvider
+from insights.topics import TOPIC_NAMES
 from test_gemini import KEY, FakeSession, FakeTime, daily_quota, ok_all, rate_limited
 
 CSV_HEADER = ["comment_id", "topic", "sentiment", "side_effect_flag", "reason"]
@@ -264,7 +265,7 @@ def test_csv_has_exactly_the_five_columns(env):
     assert (env.output / "classified_comments.csv").read_text(encoding="utf-8").splitlines()[0] == ",".join(CSV_HEADER)
     assert all(len(r) == 5 for r in rows) and len(rows) == env.count(db.comments) == 3
     assert {r[3] for r in rows} == {"true", "false"}
-    assert {r[1] for r in rows} <= set(classify.TOPICS) and {r[2] for r in rows} <= set(classify.SENTIMENTS)
+    assert {r[1] for r in rows} <= set(TOPIC_NAMES) and {r[2] for r in rows} <= set(classify.SENTIMENTS)
 
 
 # ---------------------------------------------------------------- Gemini through the pipeline
