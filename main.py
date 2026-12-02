@@ -71,9 +71,9 @@ def print_classification(provider, stats: dict) -> None:
     if stats.get("quota_stopped"):
         print(f"  daily quota used up: stopped calling; {stats['quota_stopped']} texts not sent "
               f"(flagged for review, retried on the next run)")
-    if "overload_stopped" in stats:
-        print(f"  Gemini overloaded (HTTP 5xx): stopped calling to save the daily quota; "
-              f"{stats['overload_stopped']} texts not sent (flagged for review, retried on the next run)")
+    if stats.get("not_sent"):
+        print(f"  Gemini paused after repeated errors: {stats['not_sent']} texts not sent "
+              f"(flagged for review, retried on the next run)")
     print(f"  flagged as possible side effect: {stats.get('flagged', 0)} "
           f"(added by the safety net: {stats.get('safety_added', 0)})")
 

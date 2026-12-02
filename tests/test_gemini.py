@@ -9,8 +9,7 @@ import requests
 import main
 from insights import classify
 from insights.classify import (
-    OVERLOAD_REASON, QUOTA_REASON, ConfigError, DailyQuotaExceeded, GeminiProvider, OfflineProvider,
-    ProviderOverloaded, Throttle, run,
+    QUOTA_REASON, ConfigError, DailyQuotaExceeded, GeminiProvider, OfflineProvider, ProviderPaused, Throttle, run,
 )
 from test_classify import by_comment, comment, label, rows
 
@@ -101,6 +100,7 @@ class FakeTime:
 
 def gemini(session, rpm=600, fake_time=None, **kw):
     t = fake_time or FakeTime()
+    kw.setdefault("batch_size", 25)
     return GeminiProvider(session=session, api_key=KEY, model="gemini-3.5-flash", rpm=rpm, prompt="PROMPT",
                           sleep=t.sleep, clock=t.clock, **kw)
 
@@ -165,53 +165,75 @@ def test_server_errors_back_off_then_succeed(engine, load):
     load("d1", [comment("CMT-1", "Gut")])
     t = FakeTime()
     session = FakeSession(error(503, "UNAVAILABLE", "overloaded"), requests.ConnectionError("reset"), ok_all)
-    assert run(engine, gemini(session, fake_time=t))["ok"] == 1
-    backoffs = [s for s in t.sleeps if s >= 2]
-    assert len(backoffs) == 2 and backoffs[0] == 15 and 4 <= backoffs[1] < 5     # overload wait, network backoff
+    provider = gemini(session, fake_time=t)
+    assert run(engine, provider)["ok"] == 1
+    assert [s for s in t.sleeps if s >= 2] == [10, 30] and provider.available()
 
 
-def test_network_errors_forever_fail_only_the_batch(engine, load):
+def test_at_most_two_retries_then_gemini_pauses(engine, load):
     load("d1", [comment("CMT-1", "Gut")])
-    session = FakeSession(requests.ConnectionError("reset"))
-    provider = gemini(session, max_attempts=3)
-    stats = run(engine, provider)
-    (row,) = rows(engine).values()
-    assert len(session.calls) == 3 and stats["failed"] == 1 and not provider.overloaded.is_set()
-    assert row["status"] == "failed" and row["side_effect_flag"] and "gave up after 3 attempts" in row["error"]
-
-
-def test_persistent_overload_stops_the_run_to_save_the_quota(engine, load, capsys):
-    load("d1", [comment(f"CMT-{n}", f"Kommentar Nummer {n}") for n in range(1, 101)])     # 4 batches
     t = FakeTime()
     session = FakeSession(error(503, "UNAVAILABLE", "This model is currently experiencing high demand."))
     provider = gemini(session, fake_time=t)
+    stats = run(engine, provider)
+    assert len(session.calls) == 3                                   # 1 try + GEMINI_MAX_RETRIES (2)
+    assert provider.paused() and not provider.available()
+    (row,) = rows(engine).values()
+    assert row["status"] == "failed" and row["side_effect_flag"] and row["attempts"] == 1
+    assert "gave up after 3 tries: server error (503)" in row["error"] and "paused for 300 s" in row["error"]
+    assert stats["failed"] == 1 and stats["sent"] == 1
+
+
+def test_retries_honour_googles_retry_delay_and_the_setting(engine, load, monkeypatch):
+    load("d1", [comment("CMT-1", "Gut")])
+    monkeypatch.setenv("GEMINI_MAX_RETRIES", "1")
+    t = FakeTime()
+    session = FakeSession(rate_limited("42s"))
+    run(engine, gemini(session, fake_time=t))
+    assert len(session.calls) == 2 and 42 in t.sleeps
+
+
+def test_paused_gemini_sends_nothing_until_the_cooldown_ends(engine, load, capsys):
+    load("d1", [comment(f"CMT-{n}", f"Kommentar Nummer {n}") for n in range(1, 101)])     # 4 batches of 25
+    t = FakeTime()
+    session = FakeSession(error(503, "UNAVAILABLE", "overloaded"))
+    provider = gemini(session, fake_time=t)
     stats = run(engine, provider, concurrency=1)
-    assert len(session.calls) == 3                   # 3 tries for the first batch, then nothing
-    assert [s for s in t.sleeps if s >= 2] == [15, 45]
-    assert provider.overloaded.is_set()
-    assert stats["failed"] == stats["flagged"] == 100 and stats["sent"] == 25 and stats["overload_stopped"] == 75
-    stored = rows(engine).values()
+    assert len(session.calls) == 3                   # only the first batch's tries; the others are skipped
+    assert stats["sent"] == 25 and stats["not_sent"] == 75 and stats["failed"] == stats["flagged"] == 100
+    stored = list(rows(engine).values())
     assert all(r["status"] == "failed" and r["side_effect_flag"] and r["topic"] == "side_effect" for r in stored)
-    tried = [r for r in stored if r["attempts"] == 1]
-    assert len(tried) == 25 and all("Gemini overloaded, 3 tries" in r["error"] for r in tried)
-    assert sum(r["reason"] == OVERLOAD_REASON and r["attempts"] == 0 for r in stored) == 75
-
+    assert sum(r["attempts"] == 0 and "paused" in r["error"] for r in stored) == 75
     main.print_classification(provider, stats)
-    assert "Gemini overloaded (HTTP 5xx): stopped calling to save the daily quota; 75 texts not sent" in \
-        capsys.readouterr().out
+    assert "Gemini paused after repeated errors: 75 texts not sent" in capsys.readouterr().out
 
-    # next run, the model is back: all 100 are sent again
-    session2 = FakeSession(ok_all)
-    assert run(engine, gemini(session2))["ok"] == 100 and len(session2.sent) == 100
+    t.now += 301                                     # cooldown over: Gemini is tried again
+    session.script = [ok_all]
+    assert provider.available()
+    assert run(engine, provider)["ok"] == 100
 
 
-def test_provider_raises_overload_without_a_request_once_set():
+def test_paused_provider_raises_without_a_request():
     session = FakeSession(ok_all)
     p = gemini(session)
-    p.overloaded.set()
-    with pytest.raises(ProviderOverloaded) as e:
+    p._start_cooldown()
+    with pytest.raises(ProviderPaused) as e:
         p.classify([classify.Item("h", "CMT-1", "x", None, None, None)])
     assert session.calls == [] and not e.value.sent
+
+
+def test_gemini_settings_from_env(monkeypatch):
+    monkeypatch.setenv("GEMINI_BATCH_SIZE", "50")
+    monkeypatch.setenv("GEMINI_COOLDOWN", "60")
+    p = GeminiProvider(session=object(), api_key=KEY, prompt="P")
+    assert (p.batch_size, p.cooldown, p.max_retries) == (50, 60, 2)
+    monkeypatch.delenv("GEMINI_BATCH_SIZE")
+    assert GeminiProvider(session=object(), api_key=KEY, prompt="P").batch_size == 80
+    for name, bad in (("GEMINI_BATCH_SIZE", "500"), ("GEMINI_MAX_RETRIES", "x"), ("GEMINI_COOLDOWN", "-1")):
+        monkeypatch.setenv(name, bad)
+        with pytest.raises(ConfigError, match=name):
+            GeminiProvider(session=object(), api_key=KEY, prompt="P")
+        monkeypatch.delenv(name)
 
 
 def test_daily_quota_stops_calling_and_flags_the_rest(engine, load):

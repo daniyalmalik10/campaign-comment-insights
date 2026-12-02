@@ -238,18 +238,16 @@ def test_label_model_rejects_extra_fields_and_bad_values():
             Label.model_validate(bad)
 
 
-def test_batch_size_from_env(engine, load, monkeypatch):
+def test_run_uses_the_providers_batch_size(engine, load):
     load("d1", [comment(f"CMT-{n}", f"Text {n}") for n in range(1, 8)])
-    monkeypatch.setenv("LLM_BATCH_SIZE", "3")
     client = FakeClient()
-    stats = run(engine, provider(client))
+    p = provider(client)
+    p.batch_size = 3
+    stats = run(engine, p)
     assert stats["batches"] == 3 and sorted(len(items) for _, items in client.calls) == [1, 3, 3]
 
 
-@pytest.mark.parametrize("value", ["0", "abc", "500"])
-def test_invalid_batch_size_is_a_config_error(engine, load, monkeypatch, value):
-    load("d1", [comment("CMT-1", "Gut")])
-    monkeypatch.setenv("LLM_BATCH_SIZE", value)
-    with pytest.raises(ConfigError, match="LLM_BATCH_SIZE"):
-        run(engine, provider(FakeClient()))
-    assert rows(engine) == {}
+def test_explicit_batch_size_wins(engine, load):
+    load("d1", [comment(f"CMT-{n}", f"Text {n}") for n in range(1, 8)])
+    client = FakeClient()
+    assert run(engine, provider(client), batch_size=7)["batches"] == 1

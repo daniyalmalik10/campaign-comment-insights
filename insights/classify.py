@@ -5,14 +5,18 @@ however many comments share it, and never again unless its last attempt failed. 
 comments are labelled by rule without a call.
 
 Providers (one interface, see Provider):
-  gemini     default. Google Gemini on the free tier via REST; model GEMINI_MODEL (default
-             gemini-3.5-flash), key GEMINI_API_KEY, at most GEMINI_RPM requests per minute (default 8).
-             When the daily quota is used up, calling stops at once.
+  gemini     Google Gemini on the free tier via REST; model GEMINI_MODEL (default gemini-3.5-flash), key
+             GEMINI_API_KEY, at most GEMINI_RPM requests per minute (default 8), GEMINI_BATCH_SIZE texts
+             per request (default 80: the free tier caps requests, not texts). At most GEMINI_MAX_RETRIES
+             retries (default 2), then Gemini pauses for GEMINI_COOLDOWN seconds (default 300); when the
+             daily quota is used up it is off for the rest of the run.
+  ollama     a local model via Ollama's REST API (OLLAMA_HOST, OLLAMA_MODEL default qwen2.5:7b, batches of
+             OLLAMA_BATCH_SIZE, default 10). Free, no quota, the texts stay on this machine.
   anthropic  optional. Claude via the official SDK; model LLM_MODEL (default claude-opus-5-5).
   offline    keyword rules, no API key; for tests and demos. Its labels are replaced on the next run
              with a real provider.
-Batches of 25 texts (LLM_BATCH_SIZE), LLM_CONCURRENCY (default 4) batches in parallel, structured JSON output, every
-result item validated with pydantic.
+LLM_CONCURRENCY (default 4) batches run in parallel; output is structured JSON and every result item is
+validated with pydantic. All providers send the same prompt file and the same user message.
 
 A failed batch never loses a comment: its texts are stored with status 'failed', flagged as possible
 side effects for human review, and retried on the next run.
@@ -22,7 +26,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import random
 import re
 import threading
 import time
@@ -44,7 +47,7 @@ from .safety import SENTIMENTS, TOPICS, apply_safety_net, scan
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "classify_comments.md"
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_EFFORT = "low"
-BATCH_SIZE = 25                        # LLM_BATCH_SIZE overrides (fewer requests on a daily cap)
+BATCH_SIZE = 25                        # texts per request for providers without their own setting
 DEFAULT_CONCURRENCY = 4
 MAX_TOKENS = 16000
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -59,7 +62,21 @@ class ConfigError(Exception):
 
 
 class BatchError(Exception):
-    """One batch could not be classified; its texts are stored as failed and retried next run."""
+    """One batch could not be classified; its texts are stored as failed and retried next run.
+
+    sent: a request for this batch reached the provider (so the attempt counts).
+    """
+
+    def __init__(self, message: str, sent: bool = True):
+        super().__init__(message)
+        self.sent = sent
+
+
+class ProviderPaused(BatchError):
+    """The provider is cooling down after repeated errors; the batch was not (or no longer) sent."""
+
+    def __init__(self, message: str, sent: bool = False):
+        super().__init__(message, sent)
 
 
 class StopRun(Exception):
@@ -76,30 +93,24 @@ class StopRun(Exception):
 
 
 class DailyQuotaExceeded(StopRun):
-    """The provider's daily quota is used up: stop calling at once."""
+    """The provider's daily quota is used up: no further request this run. A single provider stops the
+    run; in a chain the next provider takes over."""
     stat = "quota_stopped"
     reason = "Not classified: daily Gemini quota used up; flagged for human review, retried next run."
 
 
-class ProviderOverloaded(StopRun):
-    """The model kept answering 'overloaded' (5xx). On the free tier every failed try also counts
-    against the daily quota, so the run stops instead of letting each batch burn more of it."""
-    stat = "overload_stopped"
-    reason = ("Not classified: Gemini was overloaded (HTTP 5xx), the run stopped to save the daily quota; "
-              "flagged for human review, retried next run.")
-
-
 class Provider(Protocol):
-    name: str          # gemini | anthropic | offline
+    name: str          # gemini | ollama | anthropic | offline | auto
     status: str        # status stored for successful results: ok, or offline for keyword labels
     model: str | None
     prompt: str
+    batch_size: int    # texts per request
 
     def classify(self, items: list[Item]) -> list:
-        """Raw result items for one batch (validated by the caller).
+        """Raw result items for one batch (validated by the caller), or a ChainResult.
 
         Raises ConfigError (stop the run, flag nothing), BatchError or any other exception (this
-        batch failed), StopRun (stop calling for this run: DailyQuotaExceeded, ProviderOverloaded).
+        batch failed), StopRun (stop calling for this run: DailyQuotaExceeded).
         """
 
 
@@ -163,11 +174,29 @@ def prompt_hash(prompt: str) -> str:
     return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
 
+def user_message(items: list[Item]) -> str:
+    """The user turn every provider sends: the same text for Gemini, Ollama and Claude."""
+    return "Classify these comments:\n" + json.dumps([i.payload() for i in items], ensure_ascii=False)
+
+
+def int_env(name: str, default: int, low: int, high: int) -> int:
+    """An integer setting from the environment, checked against [low, high]."""
+    raw = os.environ.get(name) or default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = low - 1
+    if not low <= value <= high:
+        raise ConfigError(f"{name} must be a number from {low} to {high}, got {raw!r}")
+    return value
+
+
 # ---------------------------------------------------------------- providers
 
 class AnthropicProvider:
     name = "anthropic"
     status = "ok"
+    batch_size = BATCH_SIZE
 
     def __init__(self, client=None, model: str | None = None, effort: str | None = None, prompt: str | None = None):
         self.model = model or os.environ.get("LLM_MODEL") or DEFAULT_MODEL
@@ -185,7 +214,7 @@ class AnthropicProvider:
     def classify(self, items: list[Item]) -> list:
         import anthropic
 
-        user = "Classify these comments:\n" + json.dumps([i.payload() for i in items], ensure_ascii=False)
+        user = user_message(items)
         try:
             response = self.client.beta.messages.create(
                 model=self.model,
@@ -227,10 +256,13 @@ GEMINI_DEFAULT_MODEL = "gemini-3.5-flash"   # 2.5-flash is closed to new keys
 GEMINI_DEFAULT_RPM = 8                 # below the usual free-tier Flash limit of 10 requests/minute
 GEMINI_MAX_OUTPUT_TOKENS = 32768       # thinking tokens count too; a cut-off answer fails the whole batch
 GEMINI_TIMEOUT = 300                   # seconds; big batches take minutes, and a retry costs a daily request
-GEMINI_MAX_ATTEMPTS = 5                # per batch: 1 try + 4 retries (backoff 2, 4, 8, 16 s)
-# 5xx ("model overloaded"): every failed try counts against the free daily quota, and overload spikes last
-# minutes, so wait longer and give up sooner: 3 tries in all, then the whole run stops (ProviderOverloaded).
-GEMINI_OVERLOAD_WAITS = (15, 45)
+GEMINI_DEFAULT_BATCH_SIZE = 80        # the free tier caps requests, not comments: few big requests
+# Every failed try counts against the free daily quota too, and overload spikes last minutes. So: few
+# retries (GEMINI_MAX_RETRIES), Google's retryDelay when it sends one, else these waits; then Gemini is
+# paused for GEMINI_COOLDOWN seconds and batches in the meantime are not sent to it.
+GEMINI_DEFAULT_MAX_RETRIES = 2
+GEMINI_RETRY_WAITS = (10, 30)
+GEMINI_DEFAULT_COOLDOWN = 300
 _RESULT_FIELDS = ["id", "topic", "sentiment", "side_effect_flag", "reason", "reported_effects"]
 
 # Gemini's responseSchema is an OpenAPI subset: upper-case types, no additionalProperties.
@@ -343,7 +375,8 @@ class GeminiProvider:
 
     def __init__(self, session=None, api_key: str | None = None, model: str | None = None,
                  rpm: float | None = None, prompt: str | None = None, sleep=time.sleep,
-                 clock=time.monotonic, max_attempts: int = GEMINI_MAX_ATTEMPTS):
+                 clock=time.monotonic, max_retries: int | None = None, cooldown: float | None = None,
+                 batch_size: int | None = None):
         self._key = (api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "")).strip()
         if not self._key:
             raise ConfigError("no Gemini API key: GEMINI_API_KEY is not set")
@@ -351,10 +384,14 @@ class GeminiProvider:
         rpm = rpm if rpm is not None else float(os.environ.get("GEMINI_RPM") or GEMINI_DEFAULT_RPM)
         self.prompt = prompt or load_prompt()
         self.throttle = Throttle(rpm, clock=clock, sleep=sleep)
-        self.quota_exhausted = threading.Event()   # set once: no further request today
-        self.overloaded = threading.Event()        # set once: no further request this run
-        self.max_attempts = max_attempts
-        self._sleep = sleep
+        self.quota_exhausted = threading.Event()   # set once: no further request this run (daily cap)
+        self.max_retries = (max_retries if max_retries is not None
+                            else int_env("GEMINI_MAX_RETRIES", GEMINI_DEFAULT_MAX_RETRIES, 0, 10))
+        self.cooldown = cooldown if cooldown is not None else int_env("GEMINI_COOLDOWN", GEMINI_DEFAULT_COOLDOWN, 0, 86400)
+        self.batch_size = batch_size or int_env("GEMINI_BATCH_SIZE", GEMINI_DEFAULT_BATCH_SIZE, 1, 200)
+        self._paused_until: float | None = None
+        self._pause_lock = threading.Lock()
+        self._sleep, self._clock = sleep, clock
         if session is None:
             import requests
             session = requests.Session()
@@ -364,10 +401,9 @@ class GeminiProvider:
         return f"GeminiProvider(model={self.model!r})"
 
     def body(self, items: list[Item]) -> dict:
-        user = "Classify these comments:\n" + json.dumps([i.payload() for i in items], ensure_ascii=False)
         return {
             "systemInstruction": {"parts": [{"text": self.prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": user}]}],
+            "contents": [{"role": "user", "parts": [{"text": user_message(items)}]}],
             "generationConfig": {
                 "temperature": 0,
                 "responseMimeType": "application/json",
@@ -377,62 +413,62 @@ class GeminiProvider:
             "safetySettings": GEMINI_SAFETY_SETTINGS,
         }
 
+    def paused(self) -> bool:
+        with self._pause_lock:
+            return self._paused_until is not None and self._clock() < self._paused_until
+
+    def available(self) -> bool:
+        """Would a request be sent now? False while cooling down or after the daily cap."""
+        return not self.quota_exhausted.is_set() and not self.paused()
+
+    def _start_cooldown(self) -> None:
+        with self._pause_lock:
+            self._paused_until = self._clock() + self.cooldown
+
     def classify(self, items: list[Item]) -> list:
         import requests
 
         url = GEMINI_URL.format(model=self.model)
         headers = {"x-goog-api-key": self._key, "Content-Type": "application/json"}
         body = self.body(items)
+        tries = 1 + self.max_retries
         last_error = "no attempt made"
-        made = server_errors = 0
-        for attempt in range(1, self.max_attempts + 1):
-            self._check_stop(made)
+        made = 0
+        for attempt in range(1, tries + 1):
+            self._check_available(made)
             self.throttle.wait()
-            self._check_stop(made)                   # another batch stopped the run while we waited
-            backoff = 2 ** attempt + random.uniform(0, 1)
+            self._check_available(made)              # another batch paused Gemini while we waited
             made += 1
             try:
                 response = self._session.post(url, headers=headers, json=body, timeout=GEMINI_TIMEOUT)
             except requests.RequestException as e:
-                last_error = f"network error: {type(e).__name__}"
-                self._pause(attempt, backoff)
-                continue
-
-            code = response.status_code
-            if code == 200:
-                return self._parse(response)
-            message, details = _error_info(response)
-            if code in (400, 401, 403):
-                raise ConfigError(f"Gemini rejected the request ({code}): {message}")
-            if code == 404:
-                raise ConfigError(f"Gemini model {self.model!r} not found: {message}")
-            if code == 429:
-                if _is_daily_quota(details, message):
+                last_error, delay = f"network error: {type(e).__name__}", None
+            else:
+                code = response.status_code
+                if code == 200:
+                    return self._parse(response)
+                message, details = _error_info(response)
+                if code in (400, 401, 403):
+                    raise ConfigError(f"Gemini rejected the request ({code}): {message}")
+                if code == 404:
+                    raise ConfigError(f"Gemini model {self.model!r} not found: {message}")
+                if code == 429 and _is_daily_quota(details, message):
                     self.quota_exhausted.set()
-                    raise DailyQuotaExceeded(f"daily Gemini quota used up: {message}")
-                last_error = f"rate limited (429): {message}"
-                self._pause(attempt, _retry_delay(details) or backoff)
-                continue
-            if code >= 500:
-                last_error = f"server error ({code}): {message}"
-                server_errors += 1
-                if server_errors > len(GEMINI_OVERLOAD_WAITS):
-                    self.overloaded.set()
-                    raise ProviderOverloaded(f"Gemini overloaded, {server_errors} tries: {last_error}", sent=True)
-                self._pause(attempt, GEMINI_OVERLOAD_WAITS[server_errors - 1])
-                continue
-            raise BatchError(f"unexpected HTTP {code}: {message}")
-        raise BatchError(f"gave up after {self.max_attempts} attempts: {last_error}")
+                    raise DailyQuotaExceeded(f"daily Gemini quota used up: {message}", sent=made > 1)   # the 429 itself is free
+                if code != 429 and code < 500:
+                    raise BatchError(f"unexpected HTTP {code}: {message}")
+                last_error = f"{'rate limited' if code == 429 else 'server error'} ({code}): {message}"
+                delay = _retry_delay(details)
+            if attempt < tries:
+                self._sleep(delay if delay is not None else GEMINI_RETRY_WAITS[min(attempt, len(GEMINI_RETRY_WAITS)) - 1])
+        self._start_cooldown()
+        raise BatchError(f"gave up after {tries} tries: {last_error}; Gemini paused for {self.cooldown:g} s")
 
-    def _check_stop(self, made: int) -> None:
+    def _check_available(self, made: int) -> None:
         if self.quota_exhausted.is_set():
-            raise DailyQuotaExceeded("daily Gemini quota used up")
-        if self.overloaded.is_set():
-            raise ProviderOverloaded("Gemini overloaded; run stopped", sent=made > 0)
-
-    def _pause(self, attempt: int, seconds: float) -> None:
-        if attempt < self.max_attempts:
-            self._sleep(seconds)
+            raise DailyQuotaExceeded("daily Gemini quota used up", sent=made > 0)
+        if self.paused():
+            raise ProviderPaused("Gemini paused after repeated errors; not sent", sent=made > 0)
 
     @staticmethod
     def _parse(response) -> list:
@@ -458,6 +494,99 @@ class GeminiProvider:
             raise BatchError(f"response is not the expected JSON: {e}") from e
 
 
+# ---------------------------------------------------------------- Ollama (local, free)
+
+OLLAMA_DEFAULT_HOST = "http://localhost:11434"
+OLLAMA_DEFAULT_MODEL = "qwen2.5:7b"
+OLLAMA_DEFAULT_BATCH_SIZE = 10         # small models lose track of long lists
+OLLAMA_NUM_CTX = 8192                  # prompt ~2.5k tokens + 10 comments + their answers
+OLLAMA_DEFAULT_TIMEOUT = 600           # seconds per request; a local model on a laptop is slow
+
+
+class OllamaProvider:
+    """A local model through Ollama's REST API: free, no quota, and the comments never leave the machine.
+
+    Same prompt file and the same output schema as Gemini (as standard JSON Schema in `format`, which
+    makes Ollama return valid JSON).
+    """
+    name = "ollama"
+    status = "ok"
+
+    def __init__(self, session=None, host: str | None = None, model: str | None = None,
+                 prompt: str | None = None, batch_size: int | None = None, timeout: float | None = None,
+                 check: bool = True):
+        self.host = (host or os.environ.get("OLLAMA_HOST") or OLLAMA_DEFAULT_HOST).rstrip("/")
+        if "://" not in self.host:                    # OLLAMA_HOST may be just "localhost:11434"
+            self.host = "http://" + self.host
+        self.model = model or os.environ.get("OLLAMA_MODEL") or OLLAMA_DEFAULT_MODEL
+        self.prompt = prompt or load_prompt()
+        self.batch_size = batch_size or int_env("OLLAMA_BATCH_SIZE", OLLAMA_DEFAULT_BATCH_SIZE, 1, 200)
+        self.timeout = timeout or int_env("OLLAMA_TIMEOUT", OLLAMA_DEFAULT_TIMEOUT, 1, 86400)
+        if session is None:
+            import requests
+            session = requests.Session()
+        self._session = session
+        if check:
+            self.check()
+
+    def __repr__(self) -> str:
+        return f"OllamaProvider(model={self.model!r}, host={self.host!r})"
+
+    def check(self) -> None:
+        """Is Ollama running, and is the model pulled? Raises ConfigError with the command to fix it."""
+        import requests
+
+        pull = f"'ollama pull {self.model}'"
+        try:
+            response = self._session.get(f"{self.host}/api/tags", timeout=10)
+        except requests.RequestException as e:
+            raise ConfigError(f"Ollama is not running at {self.host} ({type(e).__name__}): start the Ollama "
+                              f"app or 'ollama serve', then run {pull}") from e
+        if response.status_code != 200:
+            raise ConfigError(f"Ollama at {self.host} answered HTTP {response.status_code} to /api/tags")
+        try:
+            models = response.json().get("models") or []
+        except ValueError as e:
+            raise ConfigError(f"{self.host} does not look like Ollama (/api/tags is not JSON)") from e
+        names = {m.get(k) for m in models if isinstance(m, dict) for k in ("name", "model")}
+        if self.model not in names and f"{self.model}:latest" not in names:
+            raise ConfigError(f"Ollama model {self.model!r} is missing: run {pull}")
+
+    def body(self, items: list[Item]) -> dict:
+        return {
+            "model": self.model,
+            "stream": False,
+            "messages": [{"role": "system", "content": self.prompt},
+                         {"role": "user", "content": user_message(items)}],
+            "format": OUTPUT_SCHEMA,
+            "options": {"temperature": 0, "num_ctx": OLLAMA_NUM_CTX},
+        }
+
+    def classify(self, items: list[Item]) -> list:
+        import requests
+
+        try:
+            response = self._session.post(f"{self.host}/api/chat", json=self.body(items), timeout=self.timeout)
+        except requests.RequestException as e:
+            raise BatchError(f"Ollama request failed: {type(e).__name__}") from e
+        if response.status_code == 404:
+            raise ConfigError(f"Ollama model {self.model!r} is missing: run 'ollama pull {self.model}'")
+        if response.status_code != 200:
+            raise BatchError(f"Ollama answered HTTP {response.status_code}: {(response.text or '')[:300]}")
+        try:
+            data = response.json()
+        except ValueError as e:
+            raise BatchError("Ollama response is not JSON") from e
+        if data.get("done_reason") == "length":
+            raise BatchError(f"Ollama answer cut off at num_ctx {OLLAMA_NUM_CTX}")
+        try:
+            return json.loads(data["message"]["content"])["results"]
+        except (ValueError, KeyError, TypeError) as e:
+            raise BatchError(f"Ollama answer is not the expected JSON: {e}") from e
+
+
+# ---------------------------------------------------------------- offline keyword rules
+
 _SPAM = re.compile(r"https?://|www\.|bit\.ly|\.biz\b|link in bio|dm me|follow for follow|crypto|verdiene|"
                    r"gewinnspiel|klick hier|cheap pills|no prescription|hot singles|buy followers", re.I)
 _PRICE = re.compile(r"preis|teuer|günstig|billig|euro\b|€|rabatt|packung|kaufen|apotheke|vorrätig|ausverkauft|"
@@ -477,6 +606,7 @@ class OfflineProvider:
     name = "offline"
     status = "offline"
     model = "offline-keywords"
+    batch_size = BATCH_SIZE
 
     def __init__(self, prompt: str | None = None):
         self.prompt = prompt or load_prompt()
@@ -507,14 +637,16 @@ class OfflineProvider:
                 "reported_effects": [m.term for m in hits]}
 
 
-PROVIDERS = ("gemini", "offline", "anthropic")
+PROVIDERS = ("gemini", "ollama", "offline", "anthropic")
 
 
 def make_provider(name: str | None = None) -> Provider:
-    """gemini (default), offline or anthropic; LLM_PROVIDER picks one when no name is given."""
+    """gemini (default), ollama, offline or anthropic; LLM_PROVIDER picks one when no name is given."""
     name = (name or os.environ.get("LLM_PROVIDER") or "gemini").strip().lower()
     if name == "gemini":
         return GeminiProvider()
+    if name == "ollama":
+        return OllamaProvider()
     if name == "offline":
         return OfflineProvider()
     if name == "anthropic":
@@ -618,7 +750,6 @@ def _validate(items: list[Item], raw) -> dict[str, Label | str]:
 # ---------------------------------------------------------------- run
 
 QUOTA_REASON = DailyQuotaExceeded.reason
-OVERLOAD_REASON = ProviderOverloaded.reason
 
 
 def _stopped_row(item: Item, stop: StopRun, provider, prompt_sha: str, now: datetime, attempts: int) -> dict:
@@ -628,28 +759,18 @@ def _stopped_row(item: Item, stop: StopRun, provider, prompt_sha: str, now: date
     return row
 
 
-def batch_size_from_env() -> int:
-    raw = os.environ.get("LLM_BATCH_SIZE") or BATCH_SIZE
-    try:
-        size = int(raw)
-    except ValueError:
-        size = 0
-    if not 1 <= size <= 200:
-        raise ConfigError(f"LLM_BATCH_SIZE must be a number from 1 to 200, got {raw!r}")
-    return size
-
-
 def run(engine: Engine, provider, batch_size: int | None = None, concurrency: int | None = None,
         now: datetime | None = None, max_batches: int | None = None) -> dict:
     """Classify every pending text. Raises ConfigError (after cancelling queued batches) if the
     provider cannot work at all.
 
-    When the provider stops the run (daily quota used up, model overloaded), no further request is
-    made: queued batches are cancelled and their texts stored as failed + flagged (retried next run).
+    When the provider stops the run (daily quota used up), no further request is made: queued
+    batches are cancelled and their texts stored as failed + flagged (retried next run). A batch the
+    provider did not send (Gemini cooling down) is stored the same way without counting an attempt.
     max_batches limits how many batches are sent (smoke tests); the rest simply stays pending.
     """
     now = now or datetime.now(timezone.utc)
-    batch_size = batch_size or batch_size_from_env()
+    batch_size = batch_size or getattr(provider, "batch_size", None) or BATCH_SIZE
     concurrency = concurrency or int(os.environ.get("LLM_CONCURRENCY") or DEFAULT_CONCURRENCY)
     prompt_sha = prompt_hash(provider.prompt)
     with engine.connect() as conn:
@@ -690,8 +811,12 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
                     raise
                 except Exception as e:  # noqa: BLE001 - any batch failure is flagged for review
                     raw = e
-                stats["batches"] += 1
-                stats["sent"] += len(batch)
+                sent = getattr(raw, "sent", True) if isinstance(raw, Exception) else True
+                if sent:
+                    stats["batches"] += 1
+                    stats["sent"] += len(batch)
+                else:
+                    stats["not_sent"] += len(batch)            # provider paused: no request, no attempt
                 if isinstance(raw, Exception):
                     error = f"{type(raw).__name__}: {raw}"
                     results = {i.comment_id: error for i in batch}
@@ -702,7 +827,7 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
                         results = {i.comment_id: f"BatchError: {e}" for i in batch}
                 rows = []
                 for item in batch:
-                    tries = attempts.get(item.text_hash, 0) + 1
+                    tries = attempts.get(item.text_hash, 0) + sent
                     res = results[item.comment_id]
                     if isinstance(res, Label):
                         row = _ok_row(item, res, provider, prompt_sha, now, tries)
