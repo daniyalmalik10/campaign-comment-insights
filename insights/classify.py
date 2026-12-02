@@ -637,12 +637,122 @@ class OfflineProvider:
                 "reported_effects": [m.term for m in hits]}
 
 
-PROVIDERS = ("gemini", "ollama", "offline", "anthropic")
+# ---------------------------------------------------------------- chain: Gemini first, then Ollama
+
+@dataclass
+class Served:
+    """Part of a batch and the provider that handled it: validated labels per comment id, or an error."""
+    provider: object
+    items: list[Item]
+    labels: dict | None = None             # comment_id -> Label, or an error message for that text
+    error: Exception | None = None         # the whole part failed
+
+    @property
+    def sent(self) -> bool:
+        return self.error is None or getattr(self.error, "sent", True)
+
+
+class ChainResult(list):
+    """ChainProvider.classify's answer: Served parts that together cover every text of the batch."""
+
+
+def _available(provider) -> bool:
+    check = getattr(provider, "available", None)
+    return check() if check else True
+
+
+class ChainProvider:
+    """Tries providers in order for every batch, e.g. Gemini, then Ollama.
+
+    A provider that is unavailable (Gemini cooling down or out of daily quota) is skipped without a
+    request. Whatever a provider cannot do (a failed request, a text missing or invalid in its answer)
+    goes to the next one, split into that provider's batch size. Only the last provider's failures are
+    stored as failed (flagged, retried next run). A ConfigError from any provider stops the run.
+    Every label keeps the provider and model that produced it.
+    """
+    name = "auto"
+    status = "ok"
+
+    def __init__(self, providers: list, notes: list[str] | None = None):
+        if not providers:
+            raise ConfigError("ChainProvider needs at least one provider")
+        self.providers = list(providers)
+        self.prompt = self.providers[0].prompt
+        self.model = " -> ".join(str(getattr(p, "model", p.name)) for p in self.providers)
+        self.batch_size = self.providers[0].batch_size
+        self.notes = list(notes or [])         # why a provider is not in the chain
+        self.events: Counter = Counter()
+        self._lock = threading.Lock()
+
+    def _count(self, key: str, n: int) -> None:
+        with self._lock:
+            self.events[key] += n
+
+    def classify(self, items: list[Item]) -> ChainResult:
+        out = ChainResult()
+        todo = list(items)
+        for i, provider in enumerate(self.providers):
+            last = i == len(self.providers) - 1
+            if not todo:
+                break
+            if not last and not _available(provider):
+                self._count(f"skipped_{provider.name}", len(todo))
+                continue
+            left: list[Item] = []
+            for chunk in (todo[j:j + provider.batch_size] for j in range(0, len(todo), provider.batch_size)):
+                try:
+                    labels = _validate(chunk, provider.classify(chunk))
+                except ConfigError:
+                    raise
+                except Exception as e:  # noqa: BLE001 - the next provider takes over; the last one's errors are stored
+                    if last:
+                        out.append(Served(provider, chunk, error=e))
+                    else:
+                        left += chunk
+                        self._count(f"fallback_from_{provider.name}", len(chunk))
+                    continue
+                good = [it for it in chunk if isinstance(labels[it.comment_id], Label)]
+                bad = [it for it in chunk if not isinstance(labels[it.comment_id], Label)]
+                if good:
+                    out.append(Served(provider, good, labels={it.comment_id: labels[it.comment_id] for it in good}))
+                if bad and last:
+                    out.append(Served(provider, bad, labels={it.comment_id: labels[it.comment_id] for it in bad}))
+                elif bad:
+                    left += bad
+                    self._count(f"fallback_from_{provider.name}", len(bad))
+            todo = left
+        return out
+
+
+def auto_provider() -> ChainProvider:
+    """Every free provider that can work right now, Gemini first: a key makes Gemini available, a running
+    Ollama with the model pulled makes Ollama available. Neither -> ConfigError with both fixes."""
+    chain, notes = [], []
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        chain.append(GeminiProvider())
+    else:
+        notes.append("Gemini not used: GEMINI_API_KEY is not set")
+    try:
+        chain.append(OllamaProvider())
+    except ConfigError as e:
+        notes.append(f"Ollama not used: {e}")
+    if not chain:
+        raise ConfigError("no LLM available. Set GEMINI_API_KEY in .env (free key: "
+                          "https://aistudio.google.com/apikey), or install Ollama and run "
+                          f"'ollama pull {os.environ.get('OLLAMA_MODEL') or OLLAMA_DEFAULT_MODEL}'. "
+                          + "; ".join(notes))
+    return ChainProvider(chain, notes)
+
+
+PROVIDERS = ("auto", "gemini", "ollama", "offline", "anthropic")
 
 
 def make_provider(name: str | None = None) -> Provider:
-    """gemini (default), ollama, offline or anthropic; LLM_PROVIDER picks one when no name is given."""
-    name = (name or os.environ.get("LLM_PROVIDER") or "gemini").strip().lower()
+    """auto (default: Gemini, then Ollama), gemini, ollama, offline or anthropic; LLM_PROVIDER picks one
+    when no name is given."""
+    name = (name or os.environ.get("LLM_PROVIDER") or "auto").strip().lower()
+    if name == "auto":
+        return auto_provider()
     if name == "gemini":
         return GeminiProvider()
     if name == "ollama":
@@ -784,6 +894,7 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
     if max_batches is not None:
         batches = batches[:max_batches]
     stop: StopRun | None = None                 # the first reason the run stopped, if any
+    by_model: Counter = Counter()               # texts labelled ok per model
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
         futures = {pool.submit(provider.classify, b): b for b in batches}
         try:
@@ -811,40 +922,58 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
                     raise
                 except Exception as e:  # noqa: BLE001 - any batch failure is flagged for review
                     raw = e
-                sent = getattr(raw, "sent", True) if isinstance(raw, Exception) else True
-                if sent:
-                    stats["batches"] += 1
-                    stats["sent"] += len(batch)
-                else:
-                    stats["not_sent"] += len(batch)            # provider paused: no request, no attempt
-                if isinstance(raw, Exception):
-                    error = f"{type(raw).__name__}: {raw}"
-                    results = {i.comment_id: error for i in batch}
-                else:
-                    try:
-                        results = _validate(batch, raw)
-                    except BatchError as e:
-                        results = {i.comment_id: f"BatchError: {e}" for i in batch}
+                parts = raw if isinstance(raw, ChainResult) else [_served(provider, batch, raw)]
                 rows = []
-                for item in batch:
-                    tries = attempts.get(item.text_hash, 0) + sent
-                    res = results[item.comment_id]
-                    if isinstance(res, Label):
-                        row = _ok_row(item, res, provider, prompt_sha, now, tries)
-                        stats["ok"] += 1
-                        stats["safety_added"] += row["safety_added"]
-                        stats["flagged"] += row["side_effect_flag"]
-                    else:
-                        row = _failed_row(item, res, provider, prompt_sha, now, tries)
-                        stats["failed"] += 1
-                        stats["flagged"] += 1
-                    rows.append(row)
+                for part in parts:
+                    rows += _part_rows(part, attempts, prompt_sha, now, stats, by_model)
                 _write(engine, rows)
         except ConfigError:
             for f in futures:
                 f.cancel()
             raise
-    return dict(stats)
+    stats.update(getattr(provider, "events", {}))
+    out = dict(stats)
+    if by_model:
+        out["by_model"] = dict(by_model)
+    return out
+
+
+def _served(provider, batch: list[Item], raw) -> Served:
+    """A single provider's answer (or exception) for one batch, as a Served part."""
+    if isinstance(raw, Exception):
+        return Served(provider, batch, error=raw)
+    try:
+        return Served(provider, batch, labels=_validate(batch, raw))
+    except BatchError as e:
+        return Served(provider, batch, error=e)
+
+
+def _part_rows(part: Served, attempts: dict, prompt_sha: str, now: datetime, stats: Counter,
+               by_model: Counter) -> list[dict]:
+    """Rows for one Served part, tagged with the provider and model that produced them."""
+    sent = part.sent
+    if sent:
+        stats["batches"] += 1
+        stats["sent"] += len(part.items)
+    else:
+        stats["not_sent"] += len(part.items)               # provider paused: no request, no attempt
+    error = f"{type(part.error).__name__}: {part.error}" if part.error is not None else None
+    rows = []
+    for item in part.items:
+        tries = attempts.get(item.text_hash, 0) + sent
+        res = error if error is not None else part.labels[item.comment_id]
+        if isinstance(res, Label):
+            row = _ok_row(item, res, part.provider, prompt_sha, now, tries)
+            stats["ok"] += 1
+            by_model[row["model"]] += 1
+            stats["safety_added"] += row["safety_added"]
+            stats["flagged"] += row["side_effect_flag"]
+        else:
+            row = _failed_row(item, res, part.provider, prompt_sha, now, tries)
+            stats["failed"] += 1
+            stats["flagged"] += 1
+        rows.append(row)
+    return rows
 
 
 def _write(engine: Engine, rows: list[dict]) -> None:

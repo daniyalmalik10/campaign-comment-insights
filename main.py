@@ -62,12 +62,21 @@ def print_openfda(results: list[dict]) -> None:
 def print_classification(provider, stats: dict) -> None:
     model = f" ({provider.model})" if getattr(provider, "model", None) else ""
     print(f"Classification with {provider.name}{model}")
+    for note in getattr(provider, "notes", []):
+        print(f"  note: {note}")
     if not stats.get("pending") and not stats.get("rule"):
         print("  nothing new: every text is already classified, no LLM call made")
         return
     print(f"  texts sent: {stats.get('sent', 0)} in {stats.get('batches', 0)} batches; "
           f"empty/deleted labelled by rule: {stats.get('rule', 0)}")
     print(f"  ok: {stats.get('ok', 0)}, failed (flagged, retried next run): {stats.get('failed', 0)}")
+    if stats.get("by_model"):
+        print("  labelled by: " + ", ".join(f"{m} {n}" for m, n in sorted(stats["by_model"].items())))
+    for key, n in sorted(stats.items()):
+        if key.startswith("fallback_from_"):
+            print(f"  {key.removeprefix('fallback_from_')} could not do {n} texts; the next model took them over")
+        elif key.startswith("skipped_"):
+            print(f"  {key.removeprefix('skipped_')} paused or out of quota: {n} texts went straight to the next model")
     if stats.get("quota_stopped"):
         print(f"  daily quota used up: stopped calling; {stats['quota_stopped']} texts not sent "
               f"(flagged for review, retried on the next run)")
@@ -88,8 +97,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Load one delivery folder into the database and analyse it.")
     ap.add_argument("folder", nargs="?", help="delivery folder with products/campaigns/posts/comments CSV files")
     ap.add_argument("--llm", choices=list(classify.PROVIDERS), default=None,
-                    help="classification provider (default: LLM_PROVIDER or gemini); "
-                         "offline = keyword rules, no API key")
+                    help="classification provider (default: LLM_PROVIDER or auto). auto = Gemini, and a "
+                         "local Ollama model for whatever Gemini cannot do; offline = keyword rules, no LLM")
     ap.add_argument("--report-only", action="store_true",
                     help="only write the CSV and report from the database (no load, openFDA or LLM call)")
     ap.add_argument("--out", default="output", help="output folder (default: output)")
@@ -121,8 +130,9 @@ def main(argv: list[str] | None = None) -> int:
         print_classification(provider, classify.run(engine, provider))
     except classify.ConfigError as e:
         print(f"classification stopped: {e}", file=sys.stderr)
-        print("set GEMINI_API_KEY in .env (see .env.example) or run with --llm offline; "
-              "the delivery itself was loaded", file=sys.stderr)
+        print("set GEMINI_API_KEY in .env (see .env.example), start Ollama with the model pulled, "
+              "or run with --llm offline; the delivery itself was loaded and unclassified comments are "
+              "flagged for review", file=sys.stderr)
         print_outputs(report.write_outputs(engine, args.out))   # unclassified texts appear flagged
         return 2
     print_outputs(report.write_outputs(engine, args.out))

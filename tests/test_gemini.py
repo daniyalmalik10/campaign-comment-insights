@@ -289,11 +289,11 @@ def test_missing_key_fails_before_any_request(monkeypatch):
         GeminiProvider(session=FakeSession(ok_all), prompt="PROMPT")
 
 
-def test_make_provider_defaults_to_gemini(monkeypatch):
+def test_make_provider_gemini_and_offline(monkeypatch):
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
     monkeypatch.setenv("GEMINI_API_KEY", KEY)
     monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
-    p = classify.make_provider()
+    p = classify.make_provider("gemini")
     assert isinstance(p, GeminiProvider) and p.model == "gemini-2.5-flash-lite"
     assert isinstance(classify.make_provider("offline"), OfflineProvider)
     monkeypatch.setenv("LLM_PROVIDER", "offline")

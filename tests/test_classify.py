@@ -192,7 +192,8 @@ def test_invalid_or_missing_items_fail_only_themselves(engine, load):
     assert labels["CMT-000001"]["status"] == "ok"
     assert labels["CMT-000002"]["status"] == "failed" and "invalid result: topic" in labels["CMT-000002"]["error"]
     assert labels["CMT-000003"]["status"] == "failed" and labels["CMT-000003"]["error"] == "missing from the model output"
-    assert stats == {"pending": 3, "rule": 0, "batches": 1, "sent": 3, "ok": 1, "failed": 2, "flagged": 2, "safety_added": 0}
+    assert stats == {"pending": 3, "rule": 0, "batches": 1, "sent": 3, "ok": 1, "failed": 2, "flagged": 2, "safety_added": 0,
+                     "by_model": {"claude-opus-5-5": 1}}
 
 
 def test_refusal_or_truncation_fails_the_batch(engine, load):
