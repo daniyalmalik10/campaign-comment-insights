@@ -118,7 +118,7 @@ footer { color: var(--muted); font-size: .8rem; text-align: center; padding: 8px
     <div class="tile"><b>{{ headline.no_model_call.values() | sum }}</b><span>comments labelled without a model call</span></div>
   </div>
   {% if headline.by_model %}
-  <p class="note" style="margin-top:10px">Labelled by: {% for m, n in headline.by_model.items() %}{{ m }} ({{ "{:,}".format(n) }} text{{ "s" if n != 1 }}){{ " · " if not loop.last }}{% endfor %}.</p>
+  <p class="note" style="margin-top:10px">Labelled by: {% for m, n in headline.by_model.items() %}{{ m }} ({{ "{:,}".format(n) }} comment{{ "s" if n != 1 }}){{ " · " if not loop.last }}{% endfor %}.</p>
   {% endif %}
   {% if headline.no_model_call %}
   <p class="note" style="margin-top:10px">Without a model call: {{ headline.no_model_call.get("rule", 0) }} by rules (emoji only, @-mentions, pleasantries), {{ headline.no_model_call.get("dedup", 0) }} near-duplicates of a labelled text (safety net run on each), {{ headline.no_model_call.get("empty", 0) }} empty or deleted.</p>

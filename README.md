@@ -193,7 +193,7 @@ labelled either.
   the batches in flight are awaited and saved, and the run exits with code 130. A crash or a quota stop
   keeps everything done so far. `python main.py --classify-only` then sends only what is still pending.
 - **The model is recorded per label** (`classifications.provider` / `model`): `gemini-3.5-flash` or
-  `ollama/qwen2.5:7b`. The report header says which model labelled how many texts, each review item shows
+  `ollama/qwen2.5:7b`. The report header says which model labelled how many comments, each review item shows
   its model, and `scripts/evaluate.py` reports agreement per model.
 - **Relabel later.** `python main.py --classify-only --relabel-model ollama` re-sends the local model's
   texts **to the other models only** (here: Gemini), for example once the quota is back. `--redo-model`

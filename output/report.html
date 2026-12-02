@@ -97,7 +97,7 @@ footer { color: var(--muted); font-size: .8rem; text-align: center; padding: 8px
 <main>
 <header>
   <h1>Campaign Comment Insights</h1>
-  <p class="sub">Halvoria Pharma · generated 2026-12-02 18:47 UTC from 2 deliveries</p>
+  <p class="sub">Halvoria Pharma · generated 2026-12-02 18:57 UTC from 2 deliveries</p>
   <nav>
     <a href="#overview">Overview</a><a href="#sentiment">Sentiment</a><a href="#side-effects">Side effects</a>
     <a href="#review">Needs review</a><a href="#topics">Topics</a><a href="#quality">Data quality</a><a href="#deliveries">Deliveries</a><a href="#runs">Runs</a>
@@ -117,7 +117,7 @@ footer { color: var(--muted); font-size: .8rem; text-align: center; padding: 8px
     <div class="tile"><b>3685</b><span>data-quality issues logged</span></div>
     <div class="tile"><b>31</b><span>comments labelled without a model call</span></div>
   </div>
-  <p class="note" style="margin-top:10px">Labelled by: gemini-3.5-flash (2,401 texts) · ollama/qwen2.5:7b (1,194 texts).</p>
+  <p class="note" style="margin-top:10px">Labelled by: gemini-3.5-flash (2,401 comments) · ollama/qwen2.5:7b (1,194 comments).</p>
   <p class="note" style="margin-top:10px">Without a model call: 1 by rules (emoji only, @-mentions, pleasantries), 16 near-duplicates of a labelled text (safety net run on each), 14 empty or deleted.</p>
 </section>
 
@@ -10219,10 +10219,14 @@ Night: rezeptfrei in deiner Apotheke.</code></div><div>posts.csv row 39 · PST-0
 </section>
 <section id="runs">
   <h2>Run history</h2>
-  <p class="sub">The latest 2 runs of main.py, newest first, as stored in the runs table.</p>
+  <p class="sub">The latest 3 runs of main.py, newest first, as stored in the runs table.</p>
   <div class="scroll"><table>
     <thead><tr><th>Run</th><th>Started (UTC)</th><th>Command</th><th>Delivery</th><th class="num">Texts sent</th><th class="num">OK</th><th class="num">Failed</th><th class="num">Without a model call</th><th>Labelled by</th><th class="num">Exit</th></tr></thead>
     <tbody>
+      <tr><td>3</td><td>2026-12-02 18:57</td><td><code>main.py --report-only</code></td><td></td>
+        <td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td>
+        <td></td>
+        <td class="num">0</td></tr>
       <tr><td>2</td><td>2026-12-02 18:47</td><td><code>main.py --classify-only</code></td><td></td>
         <td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td>
         <td></td>

@@ -206,7 +206,7 @@ def test_report_shows_which_model_labelled_each_comment(engine, load, tmp_path):
     assert review["CMT-000003"].model == OLLAMA_MODEL and review["CMT-000003"].why == ["LLM"]
     report.write_outputs(engine, tmp_path)
     html = (tmp_path / "report.html").read_text(encoding="utf-8")
-    assert f"<dt>Model</dt><dd>{OLLAMA_MODEL}</dd>" in html and f"{GEMINI_MODEL} (1 text)" in html
+    assert f"<dt>Model</dt><dd>{OLLAMA_MODEL}</dd>" in html and f"{GEMINI_MODEL} (1 comment)" in html
 
 
 def test_chain_records_gemini_for_the_first_batch_and_ollama_for_the_rest(engine, load):
