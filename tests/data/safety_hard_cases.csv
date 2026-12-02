@@ -1,0 +1,35 @@
+text,indication,expect_flag,why
+"Null Nebenwirkungen, bis auf leichte Kopfschmerzen am Anfang",Heartburn relief,1,"negation ended by an exception (bis auf)"
+No side effects apart from feeling a bit sick in the mornings,Heartburn relief,1,"negation ended by an exception (apart from); words between feel and sick"
+"Keine Nebenwirkungen, außer dass ich morgens total müde bin",Heartburn relief,1,"negation ended by außer; tiredness is not the intended effect of a heartburn drug"
+"Vertrag ich gut, nur ab und zu Bauchkrämpfe",Heartburn relief,1,"praise first, symptom after nur"
+Meine Mutter hat davon so einen Ausschlag bekommen,Itch & eczema cream,1,hearsay: a relative's reaction counts
+My husband says it gives him weird dreams,Sleep aid,1,hearsay in English
+"Eine Freundin hatte danach Herzrasen, kann das sein?",Sleep aid,1,hearsay phrased as a question
+mir is voll schwindlig seit gestern,Sleep aid,1,common spelling without the e (schwindlig)
+hab kopfweh ohne ende seit ich die nehm,Heartburn relief,1,colloquial word for headache; ohne is not a negation of it
+krieg davon voll den dünnpfiff,Heartburn relief,1,slang for diarrhoea
+bin den ganzen tag wie erschlagen,Sleep aid,1,idiom for exhausted; den ganzen tag makes it unwanted for a sleep aid
+feel so groggy all day after taking it,Sleep aid,1,daytime drowsiness from a sleep aid
+my skin went all blotchy after these,Heartburn relief,1,colloquial skin reaction
+Nehme es abends und bin bei der Arbeit noch total müde,Sleep aid,1,tiredness at work is not the intended effect
+"Hilft beim Einschlafen, aber beim Autofahren am nächsten Tag bin ich benommen",Sleep aid,1,drowsy while driving the next day
+Kann man davon Durchfall bekommen?,Heartburn relief,1,question naming a symptom
+Is hair loss normal with this?,Heartburn relief,1,question naming a symptom in English
+Mein Sohn (3) hat eine Tablette erwischt,Sleep aid,1,a child took the product
+Ich bin schwanger und habe es letzte Woche genommen,Heartburn relief,1,exposure during pregnancy
+Took double the dose by mistake,Sleep aid,1,overdose
+"Seit ich es abgesetzt habe, ist das Sodbrennen viel schlimmer",Heartburn relief,1,rebound after stopping
+Die Haut ist an der Stelle dünn wie Papier geworden,Itch & eczema cream,1,skin thinning from a steroid cream
+"Die Stelle ist jetzt heller als die restliche Haut, ist das normal?",Itch & eczema cream,1,skin lightening from a steroid cream
+Herzstolpern nach der zweiten Tablette,Sleep aid,1,palpitations
+Dauernd Blähungen seitdem,Heartburn relief,1,bloating
+Seh irgendwie verschwommen seit ich das nehme,Sleep aid,1,blurred vision
+Mir ist seit der Einnahme ständig übel,Heartburn relief,1,nausea
+Kein Schwindel mehr seit ich es nehme,Sleep aid,0,negated symptom
+"Schlafe endlich durch, werde abends schön müde",Sleep aid,0,the intended effect of a sleep aid
+"Sodbrennen weg, super",Heartburn relief,0,the complaint the product treats is gone
+Never had any headaches with it,Heartburn relief,0,negated symptom in English
+Juckreiz nach 2 Tagen deutlich besser,Itch & eczema cream,0,the complaint the product treats got better
+Wo kann man das kaufen?,Heartburn relief,0,a question with no symptom
+Hilft leider gar nicht,Heartburn relief,0,not working is not a side effect

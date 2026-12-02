@@ -21,18 +21,19 @@ SENTIMENTS = ("positive", "neutral", "negative")
 
 # (regex, English term). Matched case-insensitively against the cleaned comment text.
 SYMPTOMS: list[tuple[str, str]] = [
-    (r"schwindel|dizz|light-?headed", "DIZZINESS"),
+    (r"schwindel|schwindl|dizz|light-?headed", "DIZZINESS"),
     (r"müde|benommen|schläfrig|groggy|drowsy|sleepy|wie im nebel|benebelt|fell asleep|eingeschlafen|"
-     r"nicht wach|matschig|tired", "SOMNOLENCE"),
+     r"nicht wach|matschig|tired|erschlagen|erschöpft|schlapp|exhausted|wiped out", "SOMNOLENCE"),
     (r"kopfschmerz|kopfweh|migräne|headache|migraine", "HEADACHE"),
-    (r"übel(?!\s*nehmen)|übelkeit|nausea|nauseous|feel(ing)? sick|made me sick", "NAUSEA"),
+    (r"übel(?!\s*nehmen)|übelkeit|nausea|nauseous|feel(ing|s)?\s+(\w+\s+){0,2}sick|made me sick", "NAUSEA"),
     (r"erbrochen|erbrechen|gebrochen|kotzen|übergeben|vomit|threw up|throw(ing)? up", "VOMITING"),
-    (r"durchfall|diarrh", "DIARRHOEA"),
+    (r"durchfall|dünnpfiff|dünnschiss|diarrh|the runs\b", "DIARRHOEA"),
     (r"verstopf|constipat", "CONSTIPATION"),
     (r"bauchkr[äa]mpf|bauchschmerz|magenschmerz|magenkr[äa]mpf|stomach (ache|pain|cramp)|abdominal pain|"
      r"cramps in my stomach", "ABDOMINAL PAIN"),
     (r"blähung|bloat|flatulen", "FLATULENCE"),
-    (r"ausschlag|rash|rote? (flecken|pünktchen|punkte|stellen)|quaddel|nesselsucht|hives|red (spots|patches)",
+    (r"ausschlag|rash|rote? (flecken|pünktchen|punkte|stellen)|quaddel|nesselsucht|hives|red (spots|patches)|"
+     r"blotch|fleckig",
      "RASH"),
     (r"pickel|pusteln|akne|acne|pimple", "ACNE"),
     (r"herzrasen|herzklopfen|herzstolpern|palpitation|racing heart|heart (was )?racing|pounding heart",

@@ -202,6 +202,11 @@ def run_pipeline(engine, args, log: RunLog) -> int:
             print(f"openFDA enrichment skipped: {type(e).__name__}: {e}", file=sys.stderr)
 
     code = 0 if args.report_only else classify_pending(engine, args, log)
+    if not args.report_only:
+        # Today's safety net over older labels too: a lexicon change reaches them without a model call.
+        log.stats["rescan_flagged"] = n = classify.rescan(engine)
+        if n:
+            print(f"safety net re-check: {n} stored label{'s' if n != 1 else ''} newly flagged for review")
     log.save(engine, code)                                  # the report lists this run too
     out = report.write_outputs(engine, args.out)            # unclassified texts appear flagged
     log.stats["outputs"] = {k: out[k] for k in ("rows", "flagged", "review")}

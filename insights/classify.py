@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import and_, false, or_, select
+from sqlalchemy import and_, false, or_, select, update
 from sqlalchemy.engine import Connection, Engine
 
 from . import db
@@ -1247,6 +1247,37 @@ def _result_row(item: Item, res, provider, prompt_sha: str, now: datetime, tries
         stats["failed"] += 1
         stats["flagged"] += 1
     return row
+
+
+def rescan(engine: Engine) -> int:
+    """Run today's safety net over every stored label that is not flagged, so a lexicon change also
+    reaches texts labelled before it. It can only add flags, makes no model call, and is idempotent.
+    Returns how many labels it newly flagged."""
+    cl, c, po, ca, pr = db.classifications, db.comments, db.posts, db.campaigns, db.products
+    q = (select(cl.c.text_hash, cl.c.text_masked, cl.c.topic, cl.c.sentiment, cl.c.reason, cl.c.reported_effects,
+                pr.c.indication)
+         .join(c, c.c.current_text_hash == cl.c.text_hash)
+         .outerjoin(po, po.c.post_id == c.c.post_id).outerjoin(ca, ca.c.campaign_id == po.c.campaign_id)
+         .outerjoin(pr, pr.c.product_id == ca.c.product_id)
+         .where(cl.c.side_effect_flag == false(), cl.c.status.in_(["ok", "rule"])))
+    updates: dict[str, dict] = {}
+    with engine.connect() as conn:
+        for r in conn.execute(q).mappings():
+            if r["text_hash"] in updates or not scan(r["text_masked"] or "", r["indication"]):
+                continue
+            label = {"topic": r["topic"], "sentiment": r["sentiment"], "side_effect_flag": False,
+                     "reason": r["reason"] or "", "reported_effects": json.loads(r["reported_effects"] or "[]")}
+            final = apply_safety_net(label, r["text_masked"], r["indication"])
+            updates[r["text_hash"]] = {
+                "topic": final.topic, "side_effect_flag": final.side_effect_flag, "reason": final.reason,
+                "reported_effects": json.dumps(final.reported_effects), "safety_flag": final.safety_flag,
+                "safety_terms": json.dumps(final.safety_terms, ensure_ascii=False),
+                "safety_added": final.safety_added}
+    if updates:
+        with engine.begin() as conn:
+            for h, values in updates.items():
+                conn.execute(update(cl).where(cl.c.text_hash == h).values(**values))
+    return len(updates)
 
 
 def _write(engine: Engine, rows: list[dict]) -> None:
