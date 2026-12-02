@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import signal
@@ -34,6 +35,7 @@ from collections import Counter
 from contextlib import contextmanager
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from types import SimpleNamespace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Protocol
@@ -44,6 +46,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from . import db
 from .clean import redact_pii
+from .prefilter import label_key, rule_label
 from .safety import SENTIMENTS, TOPICS, apply_safety_net, scan
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "classify_comments.md"
@@ -956,6 +959,13 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
     if empty:
         _write(engine, [_rule_row(i, provider, prompt_sha, now) for i in empty])
 
+    # Fewer texts to the model: rules, then near-duplicates (copied from an earlier label or from one
+    # text sent per group). Relabel texts skip both: they are re-sent to replace a model label.
+    total = len(to_send)
+    to_send, members = _prefilter(engine, to_send, relabels, relabel, attempts, prompt_sha, now, stats)
+    if total > len(to_send):
+        stats["requests_saved"] = math.ceil(total / batch_size) - math.ceil(len(to_send) / batch_size)
+
     batches = [to_send[i:i + batch_size] for i in range(0, len(to_send), batch_size)]
     if max_batches is not None:
         batches = batches[:max_batches]
@@ -982,6 +992,7 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
                 batch = [i for i in batch if i.text_hash not in relabels]
                 if not batch:
                     return
+            batch = batch + [m for i in batch for m in members.get(i.text_hash, [])]   # near-duplicates too
             stats[this.stat] += 0 if sent else len(batch)     # texts not sent because of the stop
             stats["failed"] += len(batch)
             stats["flagged"] += len(batch)
@@ -995,7 +1006,7 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
         parts = raw if isinstance(raw, ChainResult) else [_served(provider, batch, raw)]
         rows = []
         for part in parts:
-            rows += _part_rows(part, attempts, prompt_sha, now, stats, by_model, relabels)
+            rows += _part_rows(part, attempts, prompt_sha, now, stats, by_model, relabels, members)
         _write(engine, rows)
 
     pool = ThreadPoolExecutor(max_workers=max(1, concurrency))
@@ -1032,6 +1043,94 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
         raise
     pool.shutdown(wait=True)
     return _finish(stats, provider, by_model)
+
+
+RULES = SimpleNamespace(name="rules", status="rule", model=None, label_model=None)
+
+
+def _prefilter(engine: Engine, items: list[Item], relabels: set[str], relabel: str | None, attempts: dict,
+               prompt_sha: str, now: datetime, stats: Counter) -> tuple[list[Item], dict[str, list[Item]]]:
+    """Label what needs no model call and return (texts to send, near-duplicates per sent text).
+
+    1. Rules (prefilter.rule_label): emoji only, only @-mentions, pleasantries. Never on "?", digits or
+       anything the side-effect lexicon finds; the safety net still runs on the text.
+    2. Near-duplicates: same label_key (only case, punctuation and spacing differ) AND same product.
+       A group whose key already has a model label from an earlier run copies that model answer; any
+       other group sends one text, and its result is copied to the rest (see _part_rows).
+    Every copy goes through the safety net with its own text.
+    """
+    rows, rest = [], []
+    for item in items:
+        rule = None if item.text_hash in relabels else rule_label(item.text, item.indication)
+        if rule is None:
+            rest.append(item)
+            continue
+        row = _ok_row(item, Label(id=item.comment_id, **rule), RULES, prompt_sha, now, 0)
+        rows.append({**row, **_NO_LLM, "label_source": "rule"})
+        stats["rules"] += 1
+        stats["flagged"] += row["side_effect_flag"]
+
+    groups: dict[tuple, list[Item]] = {}
+    send: list[Item] = []
+    for item in rest:
+        if item.text_hash in relabels:
+            send.append(item)                              # relabel texts are always sent themselves
+        else:
+            groups.setdefault((label_key(item.text), item.product), []).append(item)
+    if groups:
+        with engine.connect() as conn:
+            earlier = _earlier_labels(conn, set(groups), {i.text_hash for i in items}, relabel)
+    members: dict[str, list[Item]] = {}
+    for key, group in groups.items():
+        source = earlier.get(key)
+        if source is None:
+            send.append(group[0])
+            if len(group) > 1:
+                members[group[0].text_hash] = group[1:]
+            continue
+        src, answer = source
+        for item in group:
+            row = _ok_row(item, Label(id=item.comment_id, **answer), src, src.prompt_hash, now,
+                          attempts.get(item.text_hash, 0))
+            rows.append({**row, "label_source": "dedup"})
+            stats["ok"] += 1
+            stats["dedup_earlier"] += 1
+            stats["flagged"] += row["side_effect_flag"]
+            stats["safety_added"] += row["safety_added"]
+    if rows:
+        _write(engine, rows)
+    send.sort(key=lambda i: i.comment_id)
+    return send, members
+
+
+def _earlier_labels(conn: Connection, keys: set[tuple], pending_hashes: set[str], relabel: str | None) -> dict:
+    """(label_key, product) -> (source provider, model answer) from ok model labels of other texts."""
+    c, cl = db.comments, db.classifications
+    p, cp, pr = db.posts, db.campaigns, db.products
+    stmt = (select(cl, pr.c.product_name)
+            .join(c, c.c.current_text_hash == cl.c.text_hash)
+            .outerjoin(p, p.c.post_id == c.c.post_id)
+            .outerjoin(cp, cp.c.campaign_id == p.c.campaign_id)
+            .outerjoin(pr, pr.c.product_id == cp.c.product_id)
+            .where(cl.c.status == "ok", cl.c.llm_topic.is_not(None))
+            .order_by(cl.c.classified_at, cl.c.text_hash))
+    found: dict = {}
+    for r in conn.execute(stmt).mappings():
+        if r["text_hash"] in pending_hashes or (relabel and (r["model"] or "").startswith(relabel)):
+            continue
+        key = (label_key(r["text_masked"]), r["product_name"])
+        if key not in keys or key in found:
+            continue
+        try:
+            answer = {"topic": r["llm_topic"], "sentiment": r["llm_sentiment"], "side_effect_flag": r["llm_flag"],
+                      "reason": r["llm_reason"], "reported_effects": json.loads(r["llm_effects"] or "[]")}
+            Label(id="x", **answer)
+        except (ValueError, TypeError):
+            continue
+        src = SimpleNamespace(name=r["provider"], status="ok", model=r["model"], label_model=r["model"],
+                              prompt_hash=r["prompt_hash"])
+        found[key] = (src, answer)
+    return found
 
 
 def _check_relabel(provider, prefix: str | None) -> bool:
@@ -1081,17 +1180,22 @@ def _served(provider, batch: list[Item], raw) -> Served:
 
 
 def _part_rows(part: Served, attempts: dict, prompt_sha: str, now: datetime, stats: Counter,
-               by_model: Counter, relabels: set[str] | frozenset[str] = frozenset()) -> list[dict]:
+               by_model: Counter, relabels: set[str] | frozenset[str] = frozenset(),
+               members: dict[str, list[Item]] | None = None) -> list[dict]:
     """Rows for one Served part, tagged with the provider and model that produced them.
 
     A relabel text gets a row only for a new ok label; otherwise its earlier label stays untouched.
+    Each text's near-duplicates (members) get the same model answer, with the safety net run on their
+    own text, or are flagged with it when it failed.
     """
+    members = members or {}
     sent = part.sent
     if sent:
         stats["batches"] += 1
         stats["sent"] += len(part.items)
     else:                                                  # provider paused: no request, no attempt
-        stats["not_sent"] += sum(i.text_hash not in relabels for i in part.items)
+        stats["not_sent"] += sum(i.text_hash not in relabels for i in part.items) + \
+            sum(len(members.get(i.text_hash, [])) for i in part.items)
     error = f"{type(part.error).__name__}: {part.error}" if part.error is not None else None
     rows = []
     for item in part.items:
@@ -1100,20 +1204,31 @@ def _part_rows(part: Served, attempts: dict, prompt_sha: str, now: datetime, sta
         if item.text_hash in relabels and not isinstance(res, Label):
             stats["relabel_kept"] += 1
             continue
-        if isinstance(res, Label):
-            row = _ok_row(item, res, part.provider, prompt_sha, now, tries)
-            stats["ok"] += 1
-            if item.text_hash in relabels:
-                stats["relabelled"] += 1
-            by_model[row["model"]] += 1
-            stats["safety_added"] += row["safety_added"]
-            stats["flagged"] += row["side_effect_flag"]
-        else:
-            row = _failed_row(item, res, part.provider, prompt_sha, now, tries)
-            stats["failed"] += 1
-            stats["flagged"] += 1
-        rows.append(row)
+        if item.text_hash in relabels and isinstance(res, Label):
+            stats["relabelled"] += 1
+        rows.append(_result_row(item, res, part.provider, prompt_sha, now, tries, stats, by_model))
+        for m in members.get(item.text_hash, []):
+            row = _result_row(m, res, part.provider, prompt_sha, now, attempts.get(m.text_hash, 0), stats, by_model)
+            row["label_source"] = "dedup"
+            stats["dedup"] += 1
+            rows.append(row)
     return rows
+
+
+def _result_row(item: Item, res, provider, prompt_sha: str, now: datetime, tries: int, stats: Counter,
+                by_model: Counter) -> dict:
+    """An ok row for a Label (safety net on this item's own text), else a failed + flagged row."""
+    if isinstance(res, Label):
+        row = _ok_row(item, res, provider, prompt_sha, now, tries)
+        stats["ok"] += 1
+        by_model[row["model"]] += 1
+        stats["safety_added"] += row["safety_added"]
+        stats["flagged"] += row["side_effect_flag"]
+    else:
+        row = _failed_row(item, res, provider, prompt_sha, now, tries)
+        stats["failed"] += 1
+        stats["flagged"] += 1
+    return row
 
 
 def _write(engine: Engine, rows: list[dict]) -> None:
