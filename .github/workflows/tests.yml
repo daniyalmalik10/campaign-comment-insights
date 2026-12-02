@@ -43,3 +43,31 @@ jobs:
           cache: pip
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
+
+  # Bonus C for real: build the image, start PostgreSQL with docker compose, let the watcher (bonus B)
+  # load both deliveries, and check the database and the CSV. The offline keyword provider stands in for
+  # the LLM, so no key and no 4.7 GB model download are needed; the ollama services are not started.
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      RUN: docker compose run --rm --no-deps -e LLM_PROVIDER=offline -e OPENFDA_OFFLINE=1 pipeline
+      PSQL: docker compose exec -T db psql -U insights -d insights -tAc
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose build pipeline
+      - run: docker compose up -d --wait db
+      - name: Watcher loads every delivery folder once
+        run: $RUN python scripts/watch.py --once --settle 0
+      - name: Both deliveries and all comments are in PostgreSQL
+        run: |
+          test "$($PSQL 'select count(*) from deliveries')" = 2
+          test "$($PSQL 'select count(*) from comments')" = 3610
+      - name: Running a delivery again adds nothing
+        run: |
+          $RUN python main.py data/delivery_2
+          test "$($PSQL 'select count(*) from comments')" = 3610
+          test "$($PSQL 'select count(*) from deliveries')" = 2
+      - name: The CSV has exactly the five columns
+        run: test "$(head -1 output/classified_comments.csv | tr -d '\r')" = "comment_id,topic,sentiment,side_effect_flag,reason"
+      - if: failure()
+        run: docker compose logs
