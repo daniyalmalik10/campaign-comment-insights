@@ -117,7 +117,7 @@ footer { color: var(--muted); font-size: .8rem; text-align: center; padding: 8px
     <div class="tile"><b>{{ headline.issues }}</b><span>data-quality issues logged</span></div>
   </div>
   {% if headline.by_model %}
-  <p class="note" style="margin-top:10px">Labelled by: {% for m, n in headline.by_model.items() %}{{ m }} {{ n }}{{ " · " if not loop.last }}{% endfor %} texts (Gemini first; a local Ollama model for whatever Gemini could not do).</p>
+  <p class="note" style="margin-top:10px">Labelled by: {% for m, n in headline.by_model.items() %}{{ m }} ({{ "{:,}".format(n) }} text{{ "s" if n != 1 }}){{ " · " if not loop.last }}{% endfor %}.</p>
   {% endif %}
   {% if headline.offline %}
   <p class="note" style="margin-top:10px">{{ headline.offline }} texts carry offline keyword labels (no LLM); they are re-classified on the next LLM run.</p>

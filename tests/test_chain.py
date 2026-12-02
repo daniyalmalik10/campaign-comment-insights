@@ -7,11 +7,12 @@ from insights.classify import ChainProvider, ConfigError, run
 from test_classify import by_comment, comment, label
 from test_gemini import FakeResponse, FakeSession, FakeTime, daily_quota, error, gemini
 from test_gemini import ok_all as gemini_ok
-from test_ollama import MODEL as OLLAMA_MODEL
+from test_ollama import MODEL as OLLAMA_API_MODEL
 from test_ollama import OllamaSession, chat, ollama
 from test_ollama import ok_all as ollama_ok
 
 GEMINI_MODEL = "gemini-3.5-flash"
+OLLAMA_MODEL = f"ollama/{OLLAMA_API_MODEL}"         # as stored with each label
 OVERLOADED = error(503, "UNAVAILABLE", "This model is currently experiencing high demand.")
 
 
@@ -41,7 +42,7 @@ def test_503_falls_back_to_ollama_then_paused_gemini_is_skipped(engine, load, ca
 
     main.print_classification(p, stats)
     out = capsys.readouterr().out
-    assert f"labelled by: {OLLAMA_MODEL} 100" in out and "gemini paused or out of quota: 20 texts" in out
+    assert f"labelled by: {OLLAMA_MODEL} (100 texts)" in out and "gemini paused or out of quota: 20 texts" in out
 
 
 def test_paused_gemini_gets_no_request(engine, load):
@@ -194,4 +195,30 @@ def test_report_shows_which_model_labelled_each_comment(engine, load, tmp_path):
     assert review["CMT-000003"].model == OLLAMA_MODEL and review["CMT-000003"].why == ["LLM"]
     report.write_outputs(engine, tmp_path)
     html = (tmp_path / "report.html").read_text(encoding="utf-8")
-    assert f"<dt>Model</dt><dd>{OLLAMA_MODEL}</dd>" in html and f"{GEMINI_MODEL} 1" in html
+    assert f"<dt>Model</dt><dd>{OLLAMA_MODEL}</dd>" in html and f"{GEMINI_MODEL} (1 text)" in html
+
+
+def test_chain_records_gemini_for_the_first_batch_and_ollama_for_the_rest(engine, load):
+    load("d1", many(60))                                    # Gemini batches of 20: 3 batches
+    g = FakeSession(gemini_ok, daily_quota())               # batch 1 works, then the daily cap
+    run(engine, chain(g, OllamaSession(ollama_ok), gemini_batch=20), concurrency=1)
+    rows = by_comment(engine)
+    first = {f"CMT-{n:06d}" for n in range(1, 21)}
+    assert {rows[c]["model"] for c in first} == {GEMINI_MODEL}
+    assert {r["model"] for c, r in rows.items() if c not in first} == {OLLAMA_MODEL}
+    assert {r["provider"] for c, r in rows.items() if c not in first} == {"ollama"}
+
+
+def test_old_local_model_names_are_qualified_once(engine, load):
+    from sqlalchemy import select, update
+
+    from insights import db
+    load("d1", many(2))
+    run(engine, ollama(OllamaSession(ollama_ok)))
+    cl = db.classifications
+    with engine.begin() as conn:                            # rows written before labels were qualified
+        conn.execute(update(cl).values(model=OLLAMA_API_MODEL))
+    db.init_db(engine)
+    db.init_db(engine)                                      # idempotent
+    with engine.connect() as conn:
+        assert set(conn.execute(select(cl.c.model)).scalars()) == {OLLAMA_MODEL}

@@ -107,6 +107,7 @@ class Provider(Protocol):
     model: str | None
     prompt: str
     batch_size: int    # texts per request
+    label_model: str   # stored with every label: which model produced it, e.g. "ollama/qwen2.5:7b"
 
     def classify(self, items: list[Item]) -> list:
         """Raw result items for one batch (validated by the caller), or a ChainResult.
@@ -202,6 +203,7 @@ class AnthropicProvider:
 
     def __init__(self, client=None, model: str | None = None, effort: str | None = None, prompt: str | None = None):
         self.model = model or os.environ.get("LLM_MODEL") or DEFAULT_MODEL
+        self.label_model = self.model
         self.effort = effort or os.environ.get("LLM_EFFORT") or DEFAULT_EFFORT
         self.prompt = prompt or load_prompt()
         self._client = client
@@ -383,6 +385,7 @@ class GeminiProvider:
         if not self._key:
             raise ConfigError("no Gemini API key: GEMINI_API_KEY is not set")
         self.model = model or os.environ.get("GEMINI_MODEL") or GEMINI_DEFAULT_MODEL
+        self.label_model = self.model
         rpm = rpm if rpm is not None else float(os.environ.get("GEMINI_RPM") or GEMINI_DEFAULT_RPM)
         self.prompt = prompt or load_prompt()
         self.throttle = Throttle(rpm, clock=clock, sleep=sleep)
@@ -520,7 +523,8 @@ class OllamaProvider:
         self.host = (host or os.environ.get("OLLAMA_HOST") or OLLAMA_DEFAULT_HOST).rstrip("/")
         if "://" not in self.host:                    # OLLAMA_HOST may be just "localhost:11434"
             self.host = "http://" + self.host
-        self.model = model or os.environ.get("OLLAMA_MODEL") or OLLAMA_DEFAULT_MODEL
+        self.model = model or os.environ.get("OLLAMA_MODEL") or OLLAMA_DEFAULT_MODEL   # name for Ollama's API
+        self.label_model = f"ollama/{self.model}"                                      # name stored with labels
         self.prompt = prompt or load_prompt()
         self.batch_size = batch_size or int_env("OLLAMA_BATCH_SIZE", OLLAMA_DEFAULT_BATCH_SIZE, 1, 200)
         self.timeout = timeout or int_env("OLLAMA_TIMEOUT", OLLAMA_DEFAULT_TIMEOUT, 1, 86400)
@@ -608,6 +612,7 @@ class OfflineProvider:
     name = "offline"
     status = "offline"
     model = "offline-keywords"
+    label_model = "offline-keywords"
     batch_size = BATCH_SIZE
 
     def __init__(self, prompt: str | None = None):
@@ -658,6 +663,11 @@ class ChainResult(list):
     """ChainProvider.classify's answer: Served parts that together cover every text of the batch."""
 
 
+def _label_model(provider) -> str | None:
+    """The model name stored with a label (provider-qualified for local models)."""
+    return getattr(provider, "label_model", None) or getattr(provider, "model", None)
+
+
 def _available(provider) -> bool:
     check = getattr(provider, "available", None)
     return check() if check else True
@@ -680,7 +690,8 @@ class ChainProvider:
             raise ConfigError("ChainProvider needs at least one provider")
         self.providers = list(providers)
         self.prompt = self.providers[0].prompt
-        self.model = " -> ".join(str(getattr(p, "model", p.name)) for p in self.providers)
+        self.model = " -> ".join(_label_model(p) or p.name for p in self.providers)
+        self.label_model = self.model
         self.batch_size = self.providers[0].batch_size
         self.notes = list(notes or [])         # why a provider is not in the chain
         self.events: Counter = Counter()
@@ -806,7 +817,7 @@ def pending(conn: Connection, provider) -> tuple[list[Item], list[Item], dict[st
 
 def _base(item: Item, provider, prompt_sha: str, now: datetime, attempts: int) -> dict:
     return {"text_hash": item.text_hash, "text_masked": item.text, "provider": provider.name,
-            "model": getattr(provider, "model", None), "prompt_hash": prompt_sha, "attempts": attempts,
+            "model": _label_model(provider), "prompt_hash": prompt_sha, "attempts": attempts,
             "classified_at": now, "error": None}
 
 

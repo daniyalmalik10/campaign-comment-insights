@@ -80,7 +80,7 @@ def test_request_shape(engine, load):
     assert call["items"][0] == {"id": "CMT-000001", "product": "Calmeryn Night", "ingredient": "Doxylamine succinate",
                                 "indication": "Sleep aid", "text": "Kommentar 1, mail an [email]"}
     row = by_comment(engine)["CMT-000001"]
-    assert (row["status"], row["provider"], row["model"]) == ("ok", "ollama", MODEL)
+    assert (row["status"], row["provider"], row["model"]) == ("ok", "ollama", f"ollama/{MODEL}")
 
 
 def test_same_prompt_and_user_message_as_gemini(monkeypatch):

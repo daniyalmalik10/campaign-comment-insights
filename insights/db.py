@@ -10,7 +10,7 @@ from collections.abc import Iterable
 
 from sqlalchemy import (
     Boolean, Column, Date, DateTime, ForeignKey, Integer, MetaData, Numeric, Table, Text,
-    UniqueConstraint, create_engine, event, func, select,
+    UniqueConstraint, create_engine, event, func, literal, select, update,
 )
 from sqlalchemy.engine import Connection, Engine
 
@@ -184,6 +184,16 @@ def get_engine(url: str | None = None) -> Engine:
 
 def init_db(engine: Engine) -> None:
     metadata.create_all(engine)
+    with engine.begin() as conn:
+        _qualify_local_model_names(conn)
+
+
+def _qualify_local_model_names(conn: Connection) -> None:
+    """Labels from Ollama are stored as 'ollama/<model>'; older rows said only '<model>'. Idempotent."""
+    cl = classifications
+    conn.execute(update(cl)
+                 .where(cl.c.provider == "ollama", cl.c.model.is_not(None), ~cl.c.model.startswith("ollama/"))
+                 .values(model=literal("ollama/") + cl.c.model))
 
 
 def _dialect_insert(conn: Connection):

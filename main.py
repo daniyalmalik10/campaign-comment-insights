@@ -72,7 +72,8 @@ def print_classification(provider, stats: dict) -> None:
           f"empty/deleted labelled by rule: {stats.get('rule', 0)}")
     print(f"  ok: {stats.get('ok', 0)}, failed (flagged, retried next run): {stats.get('failed', 0)}")
     if stats.get("by_model"):
-        print("  labelled by: " + ", ".join(f"{m} {n}" for m, n in sorted(stats["by_model"].items())))
+        print("  labelled by: " + ", ".join(f"{m} ({n} text{'s' if n != 1 else ''})"
+                                            for m, n in sorted(stats["by_model"].items())))
     for key, n in sorted(stats.items()):
         if key.startswith("fallback_from_"):
             print(f"  {key.removeprefix('fallback_from_')} could not do {n} texts; the next model took them over")
