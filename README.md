@@ -683,6 +683,20 @@ effects found with and without the safety net. Per model: Gemini labelled 14 (se
 model 6 (sentiment 4/6). 20 comments are too few to tell 95 % recall from 99 %; see
 [What I would do next](#what-i-would-do-next).
 
+**Where it goes wrong, and why.** All 4 disagreements are sentiment, and all are on the line between
+neutral and negative. The topic and the flag agree on every comment.
+- 3 times the team said negative and we said neutral: a worried question ("Kribbeln in den Händen, kann
+  das von Gastrelle kommen?"), hearsay ("Meine Oma hat davon Herzrasen bekommen") and a stock complaint
+  with a 🙂.
+- Once it was the other way round: "Keine Nebenwirkungen, außer dass ich morgens total müde bin" is
+  neutral for the team and negative for us.
+
+The cause is the definition, not the model. The prompt defines sentiment as **the writer's attitude to
+the product** (so a side-effect report can be positive), while the team seems to label the tone of what
+happened (a side effect is bad news). Both are defensible. The fix is to agree on one definition with the
+team and add their borderline examples to the prompt. Sentiment never decides a side-effect flag, so this
+does not touch the side-effect rule.
+
 ### B: Automate it
 [scripts/watch.py](scripts/watch.py) watches `data/` for new `delivery_*` folders. It needs only the
 standard library, so it works the same on macOS, Linux and in Docker.
