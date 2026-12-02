@@ -3,9 +3,14 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import dotenv
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# The developer's .env (LLM keys, OLLAMA_BATCH_SIZE, ...) must never reach a test. main.py and the scripts
+# import load_dotenv after this file runs, so they all get this no-op.
+dotenv.load_dotenv = lambda *args, **kwargs: False
 
 
 def load_script(name: str):
