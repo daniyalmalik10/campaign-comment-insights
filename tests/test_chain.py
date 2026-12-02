@@ -5,7 +5,7 @@ import main
 from insights import classify
 from insights.classify import ChainProvider, ConfigError, run
 from test_classify import by_comment, comment, label
-from test_gemini import FakeResponse, FakeSession, FakeTime, daily_quota, error, gemini
+from test_gemini import FakeResponse, FakeSession, FakeTime, answer, daily_quota, error, gemini
 from test_gemini import ok_all as gemini_ok
 from test_ollama import MODEL as OLLAMA_API_MODEL
 from test_ollama import OllamaSession, chat, ollama
@@ -16,9 +16,9 @@ OLLAMA_MODEL = f"ollama/{OLLAMA_API_MODEL}"         # as stored with each label
 OVERLOADED = error(503, "UNAVAILABLE", "This model is currently experiencing high demand.")
 
 
-def chain(gemini_session, ollama_session, t=None, gemini_batch=80):
+def chain(gemini_session, ollama_session, t=None, gemini_batch=80, ollama_batch=None):
     return ChainProvider([gemini(gemini_session, fake_time=t or FakeTime(), batch_size=gemini_batch),
-                          ollama(ollama_session)])
+                          ollama(ollama_session, batch_size=ollama_batch)])
 
 
 def many(n):
@@ -33,7 +33,7 @@ def test_503_falls_back_to_ollama_then_paused_gemini_is_skipped(engine, load, ca
 
     assert len(g.calls) == 3                                # 1 try + 2 retries for batch 1; batch 2: no request
     assert p.providers[0].paused()
-    assert [len(c["items"]) for c in o.calls] == [10] * 10  # 80 + 20 split into Ollama-sized chunks
+    assert [len(c["items"]) for c in o.calls] == [1] * 100  # 80 + 20, one text per Ollama request
     assert stats["ok"] == 100 and stats.get("failed", 0) == 0
     assert stats["fallback_from_gemini"] == 80 and stats["skipped_gemini"] == 20
     assert stats["by_model"] == {OLLAMA_MODEL: 100}
@@ -51,7 +51,7 @@ def test_paused_gemini_gets_no_request(engine, load):
     p = chain(g, o)
     p.providers[0]._start_cooldown()
     assert run(engine, p)["ok"] == 5
-    assert g.calls == [] and len(o.calls) == 1
+    assert g.calls == [] and len(o.calls) == 5
 
 
 def test_working_gemini_does_everything_and_labels_are_tagged(engine, load):
@@ -110,9 +110,20 @@ def test_gemini_config_error_stops_the_chain(engine, load):
 def test_ollama_answer_is_validated_like_geminis(engine, load):
     load("d1", many(2))
     o = OllamaSession(lambda items: chat([label(items[0]["id"]), dict(label(items[1]["id"]), sentiment="angry")]))
-    stats = run(engine, chain(FakeSession(OVERLOADED), o))
+    stats = run(engine, chain(FakeSession(OVERLOADED), o, ollama_batch=2))
     rows = by_comment(engine)
     assert stats["ok"] == 1 and stats["failed"] == 1 and "sentiment" in rows["CMT-000002"]["error"]
+
+
+def test_gemini_answer_under_an_unknown_id_goes_to_ollama(engine, load):
+    load("d1", many(3))
+    def mixed_up(items):                                    # third answer carries an id from nowhere
+        return [label(items[0]["id"]), label(items[1]["id"]), label("CMT-999999")]
+    g = FakeSession(lambda items: answer(mixed_up(items)))
+    o = OllamaSession(ollama_ok)
+    stats = run(engine, chain(g, o))
+    assert stats["ok"] == 3 and stats["fallback_from_gemini"] == 3     # none of Gemini's answers kept
+    assert stats["by_model"] == {OLLAMA_MODEL: 3}
 
 
 # ---------------------------------------------------------------- --llm auto
@@ -140,7 +151,7 @@ def test_auto_is_the_default_and_chains_gemini_then_ollama(monkeypatch, ollama_u
 def test_auto_without_a_key_uses_ollama_only(monkeypatch, ollama_up):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     p = classify.make_provider("auto")
-    assert [q.name for q in p.providers] == ["ollama"] and p.batch_size == 10
+    assert [q.name for q in p.providers] == ["ollama"] and p.batch_size == 1
     assert "GEMINI_API_KEY" in p.notes[0]
 
 

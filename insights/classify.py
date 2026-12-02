@@ -11,7 +11,7 @@ Providers (one interface, see Provider):
              retries (default 2), then Gemini pauses for GEMINI_COOLDOWN seconds (default 300); when the
              daily quota is used up it is off for the rest of the run.
   ollama     a local model via Ollama's REST API (OLLAMA_HOST, OLLAMA_MODEL default qwen2.5:7b, batches of
-             OLLAMA_BATCH_SIZE, default 10). Free, no quota, the texts stay on this machine.
+             OLLAMA_BATCH_SIZE, default 1). Free, no quota, the texts stay on this machine.
   anthropic  optional. Claude via the official SDK; model LLM_MODEL (default claude-opus-5-5).
   offline    keyword rules, no API key; for tests and demos. Its labels are replaced on the next run
              with a real provider.
@@ -513,7 +513,8 @@ class GeminiProvider:
 
 OLLAMA_DEFAULT_HOST = "http://localhost:11434"
 OLLAMA_DEFAULT_MODEL = "qwen2.5:7b"
-OLLAMA_DEFAULT_BATCH_SIZE = 10         # small models lose track of long lists
+OLLAMA_DEFAULT_BATCH_SIZE = 1          # one text per request: in batches of 10 qwen2.5:7b put answers
+                                       # under the wrong comment id, which no check can catch
 OLLAMA_NUM_CTX = 8192                  # prompt ~2.5k tokens + 10 comments + their answers
 OLLAMA_DEFAULT_TIMEOUT = 600           # seconds per request; a local model on a laptop is slow
 
@@ -887,9 +888,20 @@ def _failed_row(item: Item, error: str, provider, prompt_sha: str, now: datetime
 
 
 def _validate(items: list[Item], raw) -> dict[str, Label | str]:
-    """Map every item's comment id to a validated Label or to an error message."""
+    """Map every item's comment id to a validated Label or to an error message. BatchError when an answer
+    carries an id that is not in the batch or appears twice."""
     if not isinstance(raw, list):
         raise BatchError("results is not a list")
+    ids = {i.comment_id for i in items}
+    seen: set[str] = set()
+    for r in raw:
+        rid = r.get("id") if isinstance(r, dict) else None
+        if isinstance(rid, str) and (rid not in ids or rid in seen):
+            # An unknown or repeated id means the model lost track of which answer belongs to which text,
+            # so none of its answers can be trusted: the whole batch fails (fallback or flagged).
+            raise BatchError(f"answers did not match the texts (id {rid!r} {'repeated' if rid in seen else 'not in the batch'})")
+        if isinstance(rid, str):
+            seen.add(rid)
     found: dict[str, Label | str] = {}
     for r in raw:
         rid = r.get("id") if isinstance(r, dict) else None

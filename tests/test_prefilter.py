@@ -121,8 +121,8 @@ def test_a_failed_batch_flags_every_near_duplicate_and_retries_them(engine, load
 
 def test_requests_saved(engine, load):
     load("d1", [comment("CMT-0", "Hilft gut")] + [comment(f"CMT-{n}", "Danke" + "!" * n) for n in range(1, 11)])
-    stats = run(engine, ollama(OllamaSession(ollama_ok)))     # Ollama batches of 10
-    assert stats["rules"] == 10 and stats["sent"] == 1 and stats["requests_saved"] == 1
+    stats = run(engine, ollama(OllamaSession(ollama_ok)))     # one text per Ollama request
+    assert stats["rules"] == 10 and stats["sent"] == 1 and stats["requests_saved"] == 10
 
 
 def test_relabel_never_copies_from_the_label_it_replaces(engine, load):
@@ -162,7 +162,7 @@ def test_savings_in_run_summary_headline_and_delivery_table(engine, load, tmp_pa
     main.print_classification(p, stats)
     out = capsys.readouterr().out
     assert "without a model call: 1 by rules, 1 near-duplicates (0 of them from earlier labels), 1 empty; " \
-           "texts sent: 1; requests saved: 0" in out
+           "texts sent: 1; requests saved: 2" in out
     assert "without a model call: 0 by rules, 1 near-duplicates (1 of them from earlier labels)" in out
 
     with engine.connect() as conn:

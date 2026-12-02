@@ -67,9 +67,9 @@ def ollama(session, **kw):
 def test_request_shape(engine, load):
     load("d1", [comment(f"CMT-{n}", f"Kommentar {n}, mail an anna@example.com") for n in range(1, 13)])
     session = OllamaSession(ok_all)
-    stats = run(engine, ollama(session))
+    stats = run(engine, ollama(session, batch_size=10))
     assert stats["ok"] == 12
-    assert [len(c["items"]) for c in session.calls] == [10, 2]             # batches of 10
+    assert [len(c["items"]) for c in session.calls] == [10, 2]             # batches of OLLAMA_BATCH_SIZE
     call = session.calls[0]
     assert call["url"] == "http://localhost:11434/api/chat" and call["timeout"] == 600
     body = call["body"]
@@ -123,9 +123,31 @@ def test_bad_answers_fail_the_batch_and_flag_it(engine, load, response, error_te
 def test_invalid_item_fails_only_that_text(engine, load):
     load("d1", [comment("CMT-1", "Gut"), comment("CMT-2", "Auch gut")])
     session = OllamaSession(lambda items: chat([label("CMT-000001"), dict(label("CMT-000002"), topic="angry")]))
-    stats = run(engine, ollama(session))
+    stats = run(engine, ollama(session, batch_size=2))
     rows = by_comment(engine)
     assert stats["ok"] == 1 and rows["CMT-000002"]["status"] == "failed" and "topic" in rows["CMT-000002"]["error"]
+
+
+def test_one_text_per_request_by_default(engine, load):
+    load("d1", [comment(f"CMT-{n}", f"Kommentar {n}") for n in range(1, 4)])
+    session = OllamaSession(ok_all)
+    assert run(engine, ollama(session))["ok"] == 3
+    assert [len(c["items"]) for c in session.calls] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("ids", [["CMT-000002"], ["CMT-000001", "CMT-000001"]], ids=["wrong id", "id twice"])
+def test_answer_under_a_wrong_or_repeated_id_fails_the_whole_batch(engine, load, ids):
+    """qwen2.5:7b once put a comment's answer under its neighbour's id. One text per request makes that
+    impossible to miss: an id that is not the text's own fails the request, and the text is flagged."""
+    load("d1", [comment("CMT-1", "Hilft gut"), comment("CMT-2", "Mir ist übel")])
+    session = OllamaSession(lambda items: chat([label(i) for i in ids]) if items[0]["id"] == "CMT-000001"
+                            else chat([label(items[0]["id"])]))
+    stats = run(engine, ollama(session))
+    rows = by_comment(engine)
+    assert stats["ok"] == 1 and stats["failed"] == 1
+    assert rows["CMT-000001"]["status"] == "failed" and rows["CMT-000001"]["side_effect_flag"]
+    assert "answers did not match the texts" in rows["CMT-000001"]["error"]
+    assert rows["CMT-000002"]["status"] == "ok"
 
 
 # ---------------------------------------------------------------- start-up check
