@@ -116,6 +116,9 @@ footer { color: var(--muted); font-size: .8rem; text-align: center; padding: 8px
     <div class="tile{{ ' alert' if headline.failed or headline.not_classified }}"><b>{{ headline.failed + headline.not_classified }}</b><span>not classified (failed or pending)</span></div>
     <div class="tile"><b>{{ headline.issues }}</b><span>data-quality issues logged</span></div>
   </div>
+  {% if headline.by_model %}
+  <p class="note" style="margin-top:10px">Labelled by: {% for m, n in headline.by_model.items() %}{{ m }} {{ n }}{{ " · " if not loop.last }}{% endfor %} texts (Gemini first; a local Ollama model for whatever Gemini could not do).</p>
+  {% endif %}
   {% if headline.offline %}
   <p class="note" style="margin-top:10px">{{ headline.offline }} texts carry offline keyword labels (no LLM); they are re-classified on the next LLM run.</p>
   {% endif %}
@@ -190,6 +193,7 @@ footer { color: var(--muted); font-size: .8rem; text-align: center; padding: 8px
       <blockquote>{{ i.text or "(empty)" }}</blockquote>
       <dl>
         <dt>Reason</dt><dd>{{ i.reason }}</dd>
+        {% if i.model %}<dt>Model</dt><dd>{{ i.model }}</dd>{% endif %}
         {% if i.reported_effects %}<dt>Effects</dt><dd>{{ i.reported_effects | join(', ') }}</dd>{% endif %}
         <dt>Product</dt><dd>{{ i.product }}</dd>
         <dt>Campaign</dt><dd>{{ i.campaign }}</dd>

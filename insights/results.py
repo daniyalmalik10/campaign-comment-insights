@@ -141,6 +141,7 @@ class ReviewItem:
     product: str
     product_id: str | None
     earlier: list[EarlierVersion] = field(default_factory=list)
+    model: str | None = None           # the model that labelled the current text (None: rule or none yet)
 
 
 def _earlier_flagged(conn: Connection, rows: list[CommentRow]) -> dict[str, list[EarlierVersion]]:
@@ -164,6 +165,13 @@ def _earlier_flagged(conn: Connection, rows: list[CommentRow]) -> dict[str, list
             masked, _ = redact_pii(r.text_clean or "")
             out[r.comment_id].append(EarlierVersion(r.version_no, masked, r.name, terms))
     return out
+
+
+def _labelled_by(r: CommentRow) -> str | None:
+    """Model name of a successful label of the current text (Gemini, Ollama, ...)."""
+    if r.cls is None or r.cls["status"] in ("failed", "rule"):
+        return None
+    return r.cls.get("model")
 
 
 def review_items(conn: Connection, rows: list[CommentRow] | None = None) -> list[ReviewItem]:
@@ -199,7 +207,8 @@ def review_items(conn: Connection, rows: list[CommentRow] | None = None) -> list
         masked, _ = redact_pii(r.text)
         items.append(ReviewItem(r.comment_id, masked, r.created_at, r.edited_at, lab["reason"] or "",
                                 lab["reported_effects"], why, post, campaign, product,
-                                r.product_id if r.on_known_post else None, earlier.get(r.comment_id, [])))
+                                r.product_id if r.on_known_post else None, earlier.get(r.comment_id, []),
+                                _labelled_by(r)))
     urgent = {WHY_FAILURE, WHY_NOT_CLASSIFIED}
     items.sort(key=lambda i: i.comment_id, reverse=True)
     items.sort(key=lambda i: i.created_at.timestamp() if i.created_at else 0, reverse=True)
@@ -296,6 +305,7 @@ def headline(conn: Connection, rows: list[CommentRow], review: list[ReviewItem])
         "failed": sum(lab["status"] == "failed" for lab in labels),
         "not_classified": sum(r.cls is None for r in rows),
         "offline": sum(lab["status"] == "offline" for lab in labels),
+        "by_model": dict(Counter(m for m in map(_labelled_by, rows) if m).most_common()),
         "orphans": sum(not r.on_known_post for r in rows),
         "empty": sum(r.is_empty for r in rows),
         "issues": conn.execute(select(func.count()).select_from(db.data_quality_issues)).scalar_one(),

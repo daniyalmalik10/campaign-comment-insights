@@ -75,3 +75,18 @@ def test_cli_writes_the_report(engine, load, tmp_path, monkeypatch):
     out = tmp_path / "out" / "evaluation.md"
     assert evaluate.main(["--sample", str(sample), "--out", str(out)]) == 0
     assert out.read_text(encoding="utf-8").startswith("# Evaluation against the labelled sample")
+
+
+def test_agreement_per_labelling_model():
+    def pair(cid, model, topic, status="ok"):
+        ours = {"topic": topic, "sentiment": "neutral", "side_effect_flag": topic == "side_effect", "llm_flag": False,
+                "status": status, "model": model, "provider": "x", "prompt_hash": "abc", "safety_added": False,
+                "reason": "r", "reported_effects": "[]", "llm_reason": "r", "llm_topic": topic}
+        return evaluate.Pair(cid, "t", "side_effect", "neutral", True, ours, evaluate.OWN_TEXT)
+    pairs = [pair("1", "gemini-3.5-flash", "side_effect"), pair("2", "qwen2.5:7b", "side_effect"),
+             pair("3", "qwen2.5:7b", "effect"), pair("4", None, "side_effect", status="failed")]
+    m = evaluate.metrics(pairs)
+    assert set(m["by_model"]) == {"gemini-3.5-flash", "qwen2.5:7b"}           # failed rows have no model answer
+    assert m["by_model"]["qwen2.5:7b"]["flag"] == {"n": 1, "of": 2, "pct": 50.0}
+    md = evaluate.render_markdown(pairs, m)
+    assert "| qwen2.5:7b | 1/2 (50.0%) | 2/2 (100.0%) | 1/2 (50.0%) |" in md

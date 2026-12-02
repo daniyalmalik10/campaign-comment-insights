@@ -174,3 +174,24 @@ def test_main_with_nothing_available_still_loads_and_flags(monkeypatch, ollama_d
     with open(tmp_path / "out" / "classified_comments.csv", encoding="utf-8", newline="") as f:
         (row,) = list(csv.DictReader(f))
     assert (row["topic"], row["sentiment"], row["side_effect_flag"]) == ("side_effect", "neutral", "true")
+
+
+def test_report_shows_which_model_labelled_each_comment(engine, load, tmp_path):
+    from insights import report
+    from insights import results as R
+
+    load("d1", [comment("CMT-1", "Mir ist schwindelig seit ich das nehme"), comment("CMT-2", "Hilft super"),
+                comment("CMT-3", "Seit gestern Kopfweh")])
+    answered = {"CMT-000001"}                                # Gemini answers only the first text
+    g = FakeSession(lambda items: FakeResponse(200, gemini_ok([i for i in items if i["id"] in answered])._data))
+    run(engine, chain(g, OllamaSession(lambda items: chat(
+        [label(i["id"], "side_effect", True, "negative", effects=["HEADACHE"]) for i in items]))))
+    with engine.connect() as conn:
+        rows = R.comment_rows(conn)
+        review = {i.comment_id: i for i in R.review_items(conn, rows)}
+        head = R.headline(conn, rows, list(review.values()))
+    assert head["by_model"] == {OLLAMA_MODEL: 2, GEMINI_MODEL: 1}
+    assert review["CMT-000003"].model == OLLAMA_MODEL and review["CMT-000003"].why == ["LLM"]
+    report.write_outputs(engine, tmp_path)
+    html = (tmp_path / "report.html").read_text(encoding="utf-8")
+    assert f"<dt>Model</dt><dd>{OLLAMA_MODEL}</dd>" in html and f"{GEMINI_MODEL} 1" in html

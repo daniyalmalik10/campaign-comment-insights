@@ -118,7 +118,20 @@ def metrics(pairs: list[Pair]) -> dict:
         "sentiment_confusion": sentiment,
         "sources": Counter(f"{p.ours['provider']} / {p.ours['model']}" for p in done),
         "prompts": sorted({p.ours["prompt_hash"][:12] for p in done if p.ours["prompt_hash"]}),
+        "by_model": _by_model(done),
     }
+
+
+def _by_model(done: list[Pair]) -> dict:
+    """Agreement per labelling model (Gemini, the local Ollama model, ...); failed rows have no model answer."""
+    groups: dict[str, list[Pair]] = {}
+    for p in done:
+        if p.ours["status"] not in ("failed", "rule"):
+            groups.setdefault(p.ours["model"] or "?", []).append(p)
+    return {model: {"topic": _rate(sum(p.ours["topic"] == p.team_topic for p in ps), len(ps)),
+                    "sentiment": _rate(sum(p.ours["sentiment"] == p.team_sentiment for p in ps), len(ps)),
+                    "flag": _rate(sum(p.flag == p.team_flag for p in ps), len(ps))}
+            for model, ps in sorted(groups.items())}
 
 
 def _pct(r: dict) -> str:
@@ -169,6 +182,13 @@ def render_markdown(pairs: list[Pair], m: dict, now: datetime | None = None) -> 
         f"| topic | {_pct(m['agreement']['topic'])} |",
         f"| sentiment | {_pct(m['agreement']['sentiment'])} |",
         f"| side_effect_flag | {_pct(m['agreement']['flag'])} |",
+    ]
+    if len(m["by_model"]) > 1:
+        out += ["", "Per labelling model (texts each model classified):", "",
+                "| model | topic | sentiment | side_effect_flag |", "|---|---:|---:|---:|"]
+        out += [f"| {model} | {_pct(r['topic'])} | {_pct(r['sentiment'])} | {_pct(r['flag'])} |"
+                for model, r in m["by_model"].items()]
+    out += [
         "", "## Side effects", "",
         f"The team marked {m['team_side_effects']} comments as side effects. The rule is: never miss one; "
         "a false alarm is acceptable. So recall matters most, precision second.", "",
