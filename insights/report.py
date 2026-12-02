@@ -32,6 +32,7 @@ def build_context(conn: Connection, now: datetime | None = None, rows: list[R.Co
         "review_products": sorted({i.product for i in review}),
         "quality": R.quality_log(conn),
         "deliveries": R.delivery_history(conn),
+        "runs": R.run_history(conn),
     }
 
 

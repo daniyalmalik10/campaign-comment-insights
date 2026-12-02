@@ -173,6 +173,20 @@ data_quality_issues = Table(
     Column("action", Text),
 )
 
+# One row per main.py run, so the numbers of any earlier run can be looked up later (the console output
+# is gone once the terminal is closed). stats is JSON: load summary, classification stats, outputs.
+runs = Table(
+    "runs", metadata,
+    Column("run_id", Integer, primary_key=True, autoincrement=True),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True), nullable=False),
+    Column("command", Text, nullable=False),                     # the arguments, never environment values
+    Column("delivery_id", Integer, ForeignKey("deliveries.delivery_id")),
+    Column("model", Text),                                       # the provider chain, e.g. "gemini-3.5-flash -> ollama/qwen2.5:7b"
+    Column("exit_code", Integer, nullable=False),
+    Column("stats", Text),
+)
+
 
 def get_engine(url: str | None = None) -> Engine:
     url = url or os.environ.get("DATABASE_URL", DEFAULT_URL)

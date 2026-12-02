@@ -360,3 +360,25 @@ def delivery_history(conn: Connection) -> list[dict]:
                     "sent_to_model": by_source.get(r["delivery_id"], Counter())["llm"],
                     "no_model_call": sum(by_source.get(r["delivery_id"], Counter())[s] for s in NO_MODEL_CALL)})
     return out
+
+
+def run_history(conn: Connection, limit: int = 20) -> list[dict]:
+    """The latest runs of main.py, newest first, with the numbers their console summary printed."""
+    r, d = db.runs, db.deliveries
+    q = (select(r, d.c.name.label("delivery")).outerjoin(d, d.c.delivery_id == r.c.delivery_id)
+         .order_by(r.c.run_id.desc()).limit(limit))
+    out = []
+    for row in conn.execute(q).mappings():
+        try:
+            stats = json.loads(row["stats"] or "{}")
+        except ValueError:
+            stats = {}
+        c = stats.get("classification") or {}
+        no_call = c.get("rules", 0) + c.get("dedup", 0) + c.get("dedup_earlier", 0) + c.get("rule", 0)
+        out.append({"id": row["run_id"], "started": row["started_at"], "finished": row["finished_at"],
+                    "command": row["command"], "delivery": row["delivery"], "model": row["model"],
+                    "exit_code": row["exit_code"], "sent": c.get("sent", 0), "ok": c.get("ok", 0),
+                    "failed": c.get("failed", 0), "no_model_call": no_call,
+                    "by_model": c.get("by_model") or {}, "error": stats.get("error")})
+    return out
+

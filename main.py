@@ -10,12 +10,43 @@ The database is taken from DATABASE_URL (default: sqlite:///insights.db).
 from __future__ import annotations
 
 import argparse
+import json
+import shlex
 import sys
+from datetime import datetime, timezone
 
 from dotenv import load_dotenv
+from sqlalchemy import update
 
 from insights import classify, db, openfda, report
 from insights.load import load_delivery
+
+
+class RunLog:
+    """One run's numbers, written to the runs table: once before the report (so the report lists this
+    run too) and again at the end with the final exit code and outputs."""
+
+    def __init__(self, argv: list[str]):
+        self.started = datetime.now(timezone.utc)
+        self.command = " ".join(["main.py", *map(shlex.quote, argv)])
+        self.delivery_id: int | None = None
+        self.model: str | None = None
+        self.stats: dict = {}
+        self.run_id: int | None = None
+
+    def save(self, engine, code: int) -> None:
+        try:
+            row = {"finished_at": datetime.now(timezone.utc), "command": self.command,
+                   "delivery_id": self.delivery_id, "model": self.model, "exit_code": code,
+                   "stats": json.dumps(self.stats, default=str)}
+            with engine.begin() as conn:
+                if self.run_id is None:
+                    self.run_id = conn.execute(db.runs.insert().values(started_at=self.started, **row)
+                                               ).inserted_primary_key[0]
+                else:
+                    conn.execute(update(db.runs).where(db.runs.c.run_id == self.run_id).values(**row))
+        except Exception as e:  # noqa: BLE001 - the run history must never hide the run's own result or error
+            print(f"run history not saved: {type(e).__name__}: {e}", file=sys.stderr)
 
 
 def print_summary(folder: str, stats: dict) -> None:
@@ -140,16 +171,28 @@ def main(argv: list[str] | None = None) -> int:
 
     engine = db.get_engine()
     db.init_db(engine)
-    if args.report_only:
-        print_outputs(report.write_outputs(engine, args.out))
-        return 0
+    log = RunLog(sys.argv[1:] if argv is None else list(argv))
+    code = 1
+    try:
+        code = run_pipeline(engine, args, log)
+    except KeyboardInterrupt:
+        code = 130
+        raise
+    finally:
+        log.save(engine, code)
+    return code
+
+
+def run_pipeline(engine, args, log: RunLog) -> int:
     if args.folder:
         try:
             stats = load_delivery(engine, args.folder)
         except (FileNotFoundError, ValueError) as e:
             print(f"error: {e}", file=sys.stderr)
             print("nothing was written to the database", file=sys.stderr)
+            log.stats["error"] = str(e)
             return 1
+        log.delivery_id, log.stats["load"] = stats.get("delivery_id"), stats
         print_summary(args.folder, stats)
 
         # Enrichment runs after the load's transaction: a network problem never undoes the load.
@@ -158,23 +201,32 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as e:  # noqa: BLE001 - enrichment is optional for the load
             print(f"openFDA enrichment skipped: {type(e).__name__}: {e}", file=sys.stderr)
 
-    code = classify_pending(engine, args)
-    print_outputs(report.write_outputs(engine, args.out))   # unclassified texts appear flagged
+    code = 0 if args.report_only else classify_pending(engine, args, log)
+    log.save(engine, code)                                  # the report lists this run too
+    out = report.write_outputs(engine, args.out)            # unclassified texts appear flagged
+    log.stats["outputs"] = {k: out[k] for k in ("rows", "flagged", "review")}
+    print_outputs(out)
     return code
 
 
-def classify_pending(engine, args) -> int:
+def classify_pending(engine, args, log: RunLog | None = None) -> int:
     """Classify every pending text; 0 = done, 130 = Ctrl+C (work so far kept), 2 = no usable LLM."""
     relabel, redo = args.redo_model or args.relabel_model, bool(args.redo_model)
+    log = log or RunLog([])
     try:
         provider = classify.make_provider(args.llm)
-        print_classification(provider, classify.run(engine, provider, relabel=relabel, redo=redo), relabel, redo)
+        log.model = getattr(provider, "model", None) or provider.name
+        stats = classify.run(engine, provider, relabel=relabel, redo=redo)
+        log.stats["classification"] = stats
+        print_classification(provider, stats, relabel, redo)
     except classify.Interrupted as e:
+        log.stats["classification"] = e.stats
         print_classification(provider, e.stats, relabel, redo)
         print(f"interrupted: {e.stats.get('ok', 0)} texts classified and saved; "
               "continue with: python main.py --classify-only", file=sys.stderr)
         return 130
     except classify.ConfigError as e:
+        log.stats["error"] = str(e)
         print(f"classification stopped: {e}", file=sys.stderr)
         print("set GEMINI_API_KEY in .env (see .env.example), start Ollama with the model pulled, "
               "or run with --llm offline; the data itself is in the database and unclassified comments "
