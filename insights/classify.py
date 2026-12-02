@@ -848,7 +848,7 @@ def pending(conn: Connection, provider, relabel: str | None = None
 def _base(item: Item, provider, prompt_sha: str, now: datetime, attempts: int) -> dict:
     return {"text_hash": item.text_hash, "text_masked": item.text, "provider": provider.name,
             "model": _label_model(provider), "prompt_hash": prompt_sha, "attempts": attempts,
-            "classified_at": now, "error": None}
+            "classified_at": now, "error": None, "label_source": "llm"}
 
 
 _NO_LLM = {"llm_topic": None, "llm_sentiment": None, "llm_flag": None, "llm_reason": None, "llm_effects": None}
@@ -858,7 +858,8 @@ def _rule_row(item: Item, provider, prompt_sha: str, now: datetime) -> dict:
     return {**_base(item, provider, prompt_sha, now, 0), **_NO_LLM,
             "topic": "other", "sentiment": "neutral", "side_effect_flag": False,
             "reason": "Empty or deleted comment; not sent to the LLM.", "reported_effects": "[]",
-            "safety_flag": False, "safety_terms": "[]", "safety_added": False, "status": "rule"}
+            "safety_flag": False, "safety_terms": "[]", "safety_added": False, "status": "rule",
+            "label_source": "empty"}
 
 
 def _ok_row(item: Item, label: Label, provider, prompt_sha: str, now: datetime, attempts: int) -> dict:

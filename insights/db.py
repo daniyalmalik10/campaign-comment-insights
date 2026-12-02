@@ -10,8 +10,9 @@ from collections.abc import Iterable
 
 from sqlalchemy import (
     Boolean, Column, Date, DateTime, ForeignKey, Integer, MetaData, Numeric, Table, Text,
-    UniqueConstraint, create_engine, event, func, literal, select, update,
+    UniqueConstraint, case, create_engine, event, func, inspect, literal, select, update,
 )
+from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Connection, Engine
 
 DEFAULT_URL = "sqlite:///insights.db"
@@ -121,6 +122,7 @@ classifications = Table(
     Column("safety_added", Boolean),               # the net turned the flag on
     # bookkeeping
     Column("status", Text, nullable=False),  # ok | failed | rule | offline
+    Column("label_source", Text),            # llm (sent) | dedup (copied from a near-duplicate) | rule | empty
     Column("provider", Text),
     Column("model", Text),
     Column("prompt_hash", Text),
@@ -185,7 +187,17 @@ def get_engine(url: str | None = None) -> Engine:
 def init_db(engine: Engine) -> None:
     metadata.create_all(engine)
     with engine.begin() as conn:
+        _add_label_source(conn)
         _qualify_local_model_names(conn)
+
+
+def _add_label_source(conn: Connection) -> None:
+    """Databases created before label_source existed: add the column and fill it. Idempotent."""
+    cl = classifications
+    if "label_source" not in {c["name"] for c in inspect(conn).get_columns("classifications")}:
+        conn.execute(sql_text("ALTER TABLE classifications ADD COLUMN label_source TEXT"))
+    conn.execute(update(cl).where(cl.c.label_source.is_(None))
+                 .values(label_source=case((cl.c.status == "rule", "empty"), else_="llm")))
 
 
 def _qualify_local_model_names(conn: Connection) -> None:

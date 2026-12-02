@@ -222,3 +222,28 @@ def test_old_local_model_names_are_qualified_once(engine, load):
     db.init_db(engine)                                      # idempotent
     with engine.connect() as conn:
         assert set(conn.execute(select(cl.c.model)).scalars()) == {OLLAMA_MODEL}
+
+
+def test_label_source_column_is_added_and_filled_for_old_databases(engine):
+    from sqlalchemy import insert, inspect, select, text
+
+    from insights import db
+    cl = db.classifications
+    with engine.begin() as conn:                            # a database from before label_source existed
+        conn.execute(text("ALTER TABLE classifications DROP COLUMN label_source"))
+        for h, status in (("a", "ok"), ("b", "rule"), ("c", "failed")):
+            conn.execute(insert(cl).values(text_hash=h, topic="other", sentiment="neutral",
+                                           side_effect_flag=False, status=status, attempts=0))
+    assert "label_source" not in {c["name"] for c in inspect(engine).get_columns("classifications")}
+    db.init_db(engine)
+    db.init_db(engine)                                      # idempotent
+    with engine.connect() as conn:
+        assert dict(conn.execute(select(cl.c.text_hash, cl.c.label_source)).all()) == \
+            {"a": "llm", "b": "empty", "c": "llm"}
+
+
+def test_new_rows_record_their_label_source(engine, load):
+    load("d1", [comment("CMT-1", "Hilft gut"), comment("CMT-2", "   ")])
+    run(engine, ollama(OllamaSession(ollama_ok)))
+    rows = by_comment(engine)
+    assert (rows["CMT-000001"]["label_source"], rows["CMT-000002"]["label_source"]) == ("llm", "empty")
