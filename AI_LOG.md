@@ -57,7 +57,7 @@ Gemini the first link of a chain:
 - 80 texts per request, because the cap counts requests, not texts;
 - whatever it cannot do goes to a local model through Ollama, and every label records which model made it.
 
-With the chain every comment got a label: Gemini's labels now cover 1,041 distinct texts, the local
+With the chain every comment got a label: Gemini's labels now cover 1,038 distinct texts, the local
 model's 984. Nothing was lost along the way: unclassified comments were flagged for human review the
 whole time.
 
