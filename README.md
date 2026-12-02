@@ -504,6 +504,9 @@ effects found with and without the safety net. Per model: Gemini labelled 14 (se
 model 6 (sentiment 4/6). 20 comments are too few to tell 95 % recall from 99 %; see
 [What I would do next](#what-i-would-do-next).
 
+With `--llm offline` (keyword rules only) the pipeline flags the same 649 comments. The generated data
+and the lexicon share assumptions, so this data cannot show what the LLM adds; real comments would.
+
 **Where it goes wrong, and why.** All 4 disagreements are sentiment, and all are on the line between
 neutral and negative. The topic and the flag agree on every comment.
 - 3 times the sample says negative and we said neutral: a worried question ("Kribbeln in den Händen, kann
