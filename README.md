@@ -31,16 +31,17 @@ Each run writes:
 1. [Setup and run](#setup-and-run)
 2. [How it works](#how-it-works)
 3. [Which LLM classifies a comment](#which-llm-classifies-a-comment)
-4. [Database](#database)
-5. [Data problems: what I found, what I did, and why](#data-problems-what-i-found-what-i-did-and-why)
-6. [Comments that point to posts that do not exist](#comments-that-point-to-posts-that-do-not-exist)
-7. [openFDA: how it is used and its limits](#openfda-how-it-is-used-and-its-limits)
-8. [The side-effect rule: how it is enforced](#the-side-effect-rule-how-it-is-enforced)
-9. [What happens on a new delivery](#what-happens-on-a-new-delivery)
-10. [Results of the last run](#results-of-the-last-run)
-11. [Bonuses](#bonuses)
-12. [Tests](#tests)
-13. [What I would do next](#what-i-would-do-next)
+4. [Fewer texts to the model](#fewer-texts-to-the-model)
+5. [Database](#database)
+6. [Data problems: what I found, what I did, and why](#data-problems-what-i-found-what-i-did-and-why)
+7. [Comments that point to posts that do not exist](#comments-that-point-to-posts-that-do-not-exist)
+8. [openFDA: how it is used and its limits](#openfda-how-it-is-used-and-its-limits)
+9. [The side-effect rule: how it is enforced](#the-side-effect-rule-how-it-is-enforced)
+10. [What happens on a new delivery](#what-happens-on-a-new-delivery)
+11. [Results of the last run](#results-of-the-last-run)
+12. [Bonuses](#bonuses)
+13. [Tests](#tests)
+14. [What I would do next](#what-i-would-do-next)
 
 ---
 
@@ -195,6 +196,43 @@ flowchart LR
 - **Measured, not assumed:** on 30 texts Gemini had already labelled, the local model agreed on the
   final side-effect flag for 29. It missed none of Gemini's flags; the one difference was an extra flag.
   ⟨TBD: larger comparison⟩.
+
+---
+
+## Fewer texts to the model
+
+Every text sent costs Gemini quota or local compute time. Before any model is called,
+[insights/prefilter.py](insights/prefilter.py) removes what needs no model, in this order:
+
+1. **Empty or deleted** comments get a fixed label (as before).
+2. **Rules** label comments that carry no content a model could judge:
+   - **emoji only**, and only if every emoji is on a short list with a clear, non-medical meaning
+     (😍 👍 ❤️ … positive, 👎 😡 💔 … negative). 🤢, 😷, 😴 or any unknown emoji go to the model;
+   - **only @-mentions**;
+   - **a short list of pleasantries**: "Danke für die Tipps!", "Erster!", "Schöne Bilder 😍",
+     "Thanks". Harmless fillers ("Update:", "Also", "lg", "xD") and listed emoji may surround them.
+     "Super" or "Hilft gut" are deliberately not on the list: on a product post they can be about the
+     effect.
+
+   **A rule never fires** on a text with a `?`, a digit, or anything the side-effect lexicon finds. Rules
+   never set the side-effect flag, and the safety net still runs on the text.
+3. **Near-duplicates** are labelled once. Texts count as near-duplicates when only case, punctuation and
+   spacing differ (`label_key`: NFKC, casefold, no punctuation, single spaces); every word, digit and
+   emoji is kept. They must also be about **the same product**: "macht müde" is the intended effect of
+   a sleep aid but a side effect of a heartburn drug.
+   - If a model already labelled such a text in an earlier run, its answer is copied: **no call at all**.
+   - Otherwise one text per group is sent and its answer copied to the others.
+   - **The safety net runs on every copy's own text.** If the batch fails, **every member of the group
+     is flagged** and retried next run.
+   - `--relabel-model` texts skip both steps and never copy the label they are meant to replace.
+
+`classifications.label_source` records how each label was made: `llm`, `dedup`, `rule` or `empty`.
+Older databases get the column automatically. The run summary prints:
+- the texts handled by rules and as near-duplicates;
+- the texts sent and the requests saved.
+
+The report shows "comments labelled without a model call" as a headline. Its delivery table shows, per
+delivery, how many texts went to a model and how many did not.
 
 ---
 
@@ -536,7 +574,7 @@ in `.env`. Ollama is not a compose service, because a model inside Docker on a M
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                      # 342 tests, about 5 s, no network, no Ollama needed
+pytest                      # 401 tests, about 5 s, no network, no Ollama needed
 ruff check .
 TEST_DATABASE_URL=postgresql+psycopg://user@host/db pytest   # the same suite on PostgreSQL
 ```
@@ -570,6 +608,14 @@ APIs and cover:
 - only the texts the local model labelled are re-sent, and only to Gemini;
 - a failing or out-of-quota Gemini leaves those labels untouched;
 - the prefix is matched literally (`%` and `_` are not wildcards).
+
+[tests/test_prefilter.py](tests/test_prefilter.py) covers the prefilter:
+- `label_key` merges only case, punctuation and spacing differences;
+- the rules never fire on "Danke, aber mir ist übel", "Danke?", "Super", digits, 🤢, or a handle such
+  as `@schwindelig_anna`;
+- a near-duplicate from an earlier delivery causes no call and is still flagged by the safety net;
+- texts for different products are never merged;
+- a failed batch flags every near-duplicate.
 
 ---
 
