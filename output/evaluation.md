@@ -1,6 +1,8 @@
 # Evaluation against the labelled sample
 
-Generated 2026-12-02 18:47 UTC by `scripts/evaluate.py` from the pipeline database. 20 of 20 sample comments classified; labels from: gemini / gemini-3.5-flash (14), ollama / ollama/qwen2.5:7b (6); prompt 2ec594db6f1e.
+The sample (`data/labelled_sample.csv`) is a hand-checked sample produced by our data generator, not labels from the client's team, so this is a sanity check rather than an independent benchmark.
+
+Generated 2026-12-02 22:00 UTC by `scripts/evaluate.py` from the pipeline database. 20 of 20 sample comments classified; labels from: gemini / gemini-3.5-flash (14), ollama / ollama/qwen2.5:7b (6); prompt 2ec594db6f1e.
 
 ## Agreement
 
@@ -19,7 +21,7 @@ Per labelling model (texts each model classified):
 
 ## Side effects
 
-The team marked 9 comments as side effects. The rule is: never miss one; a false alarm is acceptable. So recall matters most, precision second.
+The sample marks 9 comments as side effects. The rule is: never miss one; a false alarm is acceptable. So recall matters most, precision second.
 
 | | recall | precision | TP | FP | FN | TN |
 |---|---:|---:|---:|---:|---:|---:|
@@ -30,9 +32,9 @@ The safety net added no side effect the model had missed in this sample.
 
 ### Topic
 
-Rows: team label. Columns: our label. Diagonal = agreement.
+Rows: sample label. Columns: our label. Diagonal = agreement.
 
-| team \ ours | effect | side_effect | price_availability | usage_question | other | spam |
+| sample \ ours | effect | side_effect | price_availability | usage_question | other | spam |
 |---|---:|---:|---:|---:|---:|---:|
 | effect | **3** | · | · | · | · | · |
 | side_effect | · | **9** | · | · | · | · |
@@ -43,9 +45,9 @@ Rows: team label. Columns: our label. Diagonal = agreement.
 
 ### Sentiment
 
-Rows: team label. Columns: our label. Diagonal = agreement.
+Rows: sample label. Columns: our label. Diagonal = agreement.
 
-| team \ ours | positive | neutral | negative |
+| sample \ ours | positive | neutral | negative |
 |---|---:|---:|---:|
 | positive | **5** | · | · |
 | neutral | · | **5** | 1 |
@@ -55,7 +57,7 @@ Rows: team label. Columns: our label. Diagonal = agreement.
 
 4 of 20 comments differ in at least one field.
 
-| comment | text | differs | team | ours | flagged by | our reason |
+| comment | text | differs | sample | ours | flagged by | our reason |
 |---|---|---|---|---|---|---|
 | CMT-000087 | Keine Nebenwirkungen, außer dass ich morgens total müde bin | sentiment | side_effect / neutral / true | side_effect / negative / true | model | Reports morning tiredness as an exception to having no side effects. |
 | CMT-002434 | Kribbeln in den Händen, kann das von gastrelle kommen? xD | sentiment | side_effect / negative / true | side_effect / neutral / true | model | Mild tingling sensation in hands is an uncertain link to the product and could be a side effect. |

@@ -83,8 +83,8 @@ Gemini had already labelled (30 it flagged, 30 it did not) to the local model ag
 The local model missed 4 of Gemini's 30 flags: three "die Stelle ist jetzt heller als die restliche
 Haut" (skin lightening from a steroid cream) and "keine Nebenwirkungen, außer dass ich morgens total müde
 bin". The safety net caught all 4. It flagged nothing Gemini did not, and it failed on none of the 60.
-Sentiment is its weakest field. On the team's labelled sample it agreed on topic and flag for all 6 texts
-it labelled and on sentiment for 4 ([output/evaluation.md](../output/evaluation.md)).
+Sentiment is its weakest field. On the hand-checked sample produced by our data generator it agreed on
+topic and flag for all 6 texts it labelled and on sentiment for 4 ([output/evaluation.md](../output/evaluation.md)).
 
 **One risk the ID check cannot catch:** if Gemini put two answers under each other's IDs inside one batch
 of 80, both IDs would still be valid. I have seen no sign of that (Gemini's reasons fit their comments in

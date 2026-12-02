@@ -40,9 +40,10 @@ remove one:
    word, comments labelled before are flagged too. It only adds flags.
 
 **How well this works:**
-- **The team's labelled sample** ([output/evaluation.md](../output/evaluation.md), bonus A): all 9 side
-  effects found, and no false alarms among the other 11. The models alone already found all 9 here, so
-  the sample does not show the safety net at work.
+- **The hand-checked sample produced by our data generator**
+  ([output/evaluation.md](../output/evaluation.md), bonus A): all 9 side effects found, and no false
+  alarms among the other 11. The models alone already found all 9 here, so the sample does not show the
+  safety net at work.
 - **Model against model** ([output/model_comparison.md](../output/model_comparison.md)): the local model
   missed 4 of Gemini's 30 flags, and the safety net caught all 4.
 - **Hard cases** ([tests/data/safety_hard_cases.csv](../tests/data/safety_hard_cases.csv)): 27 realistic

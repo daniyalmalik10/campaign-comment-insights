@@ -1,4 +1,5 @@
-"""Bonus A: compare our labels with the team's labels in data/labelled_sample.csv.
+"""Bonus A: compare our labels with data/labelled_sample.csv, a hand-checked sample produced by our
+data generator (scripts/generate_sample_data.py), not labels from the client's team.
 
     python scripts/evaluate.py                 # writes output/evaluation.md
 
@@ -144,8 +145,8 @@ def _cell(text: str) -> str:
 
 def _confusion(title: str, labels: tuple, counts: Counter) -> list[str]:
     used = [label for label in labels if any(k[0] == label or k[1] == label for k in counts)]
-    lines = [f"### {title}", "", "Rows: team label. Columns: our label. Diagonal = agreement.", "",
-             "| team \\ ours | " + " | ".join(used) + " |", "|---|" + "---:|" * len(used)]
+    lines = [f"### {title}", "", "Rows: sample label. Columns: our label. Diagonal = agreement.", "",
+             "| sample \\ ours | " + " | ".join(used) + " |", "|---|" + "---:|" * len(used)]
     for t in used:
         cells = [f"**{counts[(t, o)]}**" if t == o and counts[(t, o)] else str(counts[(t, o)] or "·") for o in used]
         lines.append(f"| {t} | " + " | ".join(cells) + " |")
@@ -169,6 +170,8 @@ def render_markdown(pairs: list[Pair], m: dict, now: datetime | None = None) -> 
     sources = ", ".join(f"{k} ({n})" for k, n in m["sources"].most_common()) or "none"
     out = [
         "# Evaluation against the labelled sample", "",
+        "The sample (`data/labelled_sample.csv`) is a hand-checked sample produced by our data generator, "
+        "not labels from the client's team, so this is a sanity check rather than an independent benchmark.", "",
         f"Generated {now:%Y-%m-%d %H:%M} UTC by `scripts/evaluate.py` from the pipeline database. "
         f"{m['classified']} of {m['total']} sample comments classified; labels from: {sources}"
         + (f"; prompt {', '.join(m['prompts'])}" if m["prompts"] else "") + ".",
@@ -190,7 +193,7 @@ def render_markdown(pairs: list[Pair], m: dict, now: datetime | None = None) -> 
                 for model, r in m["by_model"].items()]
     out += [
         "", "## Side effects", "",
-        f"The team marked {m['team_side_effects']} comments as side effects. The rule is: never miss one; "
+        f"The sample marks {m['team_side_effects']} comments as side effects. The rule is: never miss one; "
         "a false alarm is acceptable. So recall matters most, precision second.", "",
         "| | recall | precision | TP | FP | FN | TN |", "|---|---:|---:|---:|---:|---:|---:|",
         f"| model alone (without the safety net) | {_pct(wo['recall'])} | {_pct(wo['precision'])} | "
@@ -208,10 +211,10 @@ def render_markdown(pairs: list[Pair], m: dict, now: datetime | None = None) -> 
     diffs = [p for p in pairs if p.differs()]
     out += ["## Disagreements", ""]
     if not diffs:
-        out.append("None: every sample comment got the team's label.")
+        out.append("None: every sample comment matches the sample's label.")
     else:
         out += [f"{len(diffs)} of {m['total']} comments differ in at least one field.", "",
-                "| comment | text | differs | team | ours | flagged by | our reason |",
+                "| comment | text | differs | sample | ours | flagged by | our reason |",
                 "|---|---|---|---|---|---|---|"]
         for p in diffs:
             team = f"{p.team_topic} / {p.team_sentiment} / {str(p.team_flag).lower()}"

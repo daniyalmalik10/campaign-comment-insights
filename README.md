@@ -20,7 +20,8 @@ Each run writes:
 - **3,610 comments** from two deliveries in different export formats; 3,685 data problems logged and
   handled.
 - **649 possible side effects flagged** (616 by the model, 33 more by the keyword safety net) and **682
-  comments on the "needs human review" list**. On the team's labelled sample: 9 of 9 side effects found.
+  comments on the "needs human review" list**. On a hand-checked sample produced by our data generator:
+  9 of 9 side effects found.
 - **2,026 distinct texts**, labelled by Gemini (1,038), a local model (984) and rules (4); a re-run sends
   nothing.
 - **Cost: €0.** Gemini's free tier plus a local model; a run always finishes, whatever Google's load.
@@ -32,7 +33,8 @@ Each run writes:
 > follow the brief:
 > - `data/delivery_1`: 3,100 comment rows;
 > - `data/delivery_2`: a different export format, with new, repeated and edited records;
-> - `data/labelled_sample.csv`: 20 labelled comments.
+> - `data/labelled_sample.csv`: 20 comments with labels, also from the generator (hand-checked, not
+>   labelled by the client's team).
 >
 > The generator is seeded, so it always produces the same files, and its docstring lists every data
 > problem it builds in and why a real export would have it. The pipeline never imports it and does not
@@ -407,9 +409,9 @@ reactions. **Limits in full: [docs/openfda.md](docs/openfda.md).**
 7. **Not yet classified means flagged** in the CSV and the report.
 8. **Older labels get today's safety net:** every run re-checks stored labels against the current lexicon.
 
-Measured: all 9 side effects in the team's sample found; the safety net caught all 4 flags the local
-model missed against Gemini; 34 hard cases (hearsay, slang, typos, "no side effects, except …") pass with
-the model answering "no side effect". **Details: [docs/side-effects.md](docs/side-effects.md).**
+Measured: all 9 side effects in the generator's hand-checked sample found; the safety net caught all 4
+flags the local model missed against Gemini; 34 hard cases (hearsay, slang, typos, "no side effects,
+except …") pass with the model answering "no side effect". **Details: [docs/side-effects.md](docs/side-effects.md).**
 
 ---
 
@@ -466,7 +468,9 @@ openFDA's are in the report.
 ## Bonuses
 
 ### A: Check the AI
-[scripts/evaluate.py](scripts/evaluate.py) compares our labels with `data/labelled_sample.csv` and writes
+[scripts/evaluate.py](scripts/evaluate.py) compares our labels with `data/labelled_sample.csv`
+(a hand-checked sample produced by our data generator, so a sanity check, not an independent benchmark)
+and writes
 [output/evaluation.md](output/evaluation.md). It reports:
 - agreement for topic, sentiment and flag;
 - side-effect recall and precision, **with and without the safety net**;
@@ -480,17 +484,17 @@ model 6 (sentiment 4/6). 20 comments are too few to tell 95 % recall from 99 %; 
 
 **Where it goes wrong, and why.** All 4 disagreements are sentiment, and all are on the line between
 neutral and negative. The topic and the flag agree on every comment.
-- 3 times the team said negative and we said neutral: a worried question ("Kribbeln in den Händen, kann
+- 3 times the sample says negative and we said neutral: a worried question ("Kribbeln in den Händen, kann
   das von Gastrelle kommen?"), hearsay ("Meine Oma hat davon Herzrasen bekommen") and a stock complaint
   with a 🙂.
 - Once it was the other way round: "Keine Nebenwirkungen, außer dass ich morgens total müde bin" is
-  neutral for the team and negative for us.
+  neutral in the sample and negative for us.
 
 The cause is the definition, not the model. The prompt defines sentiment as **the writer's attitude to
-the product** (so a side-effect report can be positive), while the team seems to label the tone of what
-happened (a side effect is bad news). Both are defensible. The fix is to agree on one definition with the
-team and add their borderline examples to the prompt. Sentiment never decides a side-effect flag, so this
-does not touch the side-effect rule.
+the product** (so a side-effect report can be positive), while the generator's labels follow the tone of
+what happened (a side effect is bad news). Both are defensible. The fix is to agree on one definition with
+the client's team and add their borderline examples to the prompt. Sentiment never decides a
+side-effect flag, so this does not touch the side-effect rule.
 
 ### B: Automate it
 [scripts/watch.py](scripts/watch.py) watches `data/` for new `delivery_*` folders. It needs only the

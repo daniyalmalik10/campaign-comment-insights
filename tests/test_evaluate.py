@@ -64,7 +64,7 @@ def test_later_version_fallback(engine, load, tmp_path):
         (pair,) = evaluate.match_labels(conn, evaluate.read_sample(sample))
     assert pair.source == evaluate.LATER_VERSION and pair.ours["topic"] == "effect"
     md = evaluate.render_markdown([pair], evaluate.metrics([pair]))
-    assert "later version" in md and "None: every sample comment got the team's label." in md
+    assert "later version" in md and "None: every sample comment matches the sample's label." in md
 
 
 def test_cli_writes_the_report(engine, load, tmp_path, monkeypatch):

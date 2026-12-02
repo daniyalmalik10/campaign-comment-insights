@@ -6,7 +6,7 @@
 |---|---|
 | **Claude Code** (Claude Opus 5.5, in VS Code) | Pair programmer: wrote most of the code and tests from my step-by-step instructions, ran the pipeline and the tests, and checked its own work by deliberately breaking code to see whether a test fails. |
 | **Google Gemini** (`gemini-3.5-flash`, free tier) | Inside the pipeline: classifies each comment (topic, sentiment, side-effect flag, reason). The prompt is in [prompts/classify_comments.md](prompts/classify_comments.md). |
-| **Qwen 2.5 7B via Ollama** (local) | Inside the pipeline: classifies whatever Gemini cannot (overloaded, daily cap reached), with the same prompt and schema, one comment per request. How often each model agrees with the labelled sample is in [output/evaluation.md](output/evaluation.md), and how often it agrees with Gemini in [output/model_comparison.md](output/model_comparison.md). |
+| **Qwen 2.5 7B via Ollama** (local) | Inside the pipeline: classifies whatever Gemini cannot (overloaded, daily cap reached), with the same prompt and schema, one comment per request. How often each model agrees with the hand-checked sample produced by our data generator is in [output/evaluation.md](output/evaluation.md), and how often it agrees with Gemini in [output/model_comparison.md](output/model_comparison.md). |
 
 **How I worked with it.** I gave the AI one step at a time, with the rules for that step (for example the
 five exact CSV columns, or "a failed LLM call means flag for review"). I read each change, ran it, and
