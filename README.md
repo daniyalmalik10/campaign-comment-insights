@@ -30,54 +30,73 @@ Each run writes:
 ## Contents
 1. [Setup and run](#setup-and-run)
 2. [How it works](#how-it-works)
-3. [Database](#database)
-4. [Data problems: what I found, what I did, and why](#data-problems-what-i-found-what-i-did-and-why)
-5. [Comments that point to posts that do not exist](#comments-that-point-to-posts-that-do-not-exist)
-6. [openFDA: how it is used and its limits](#openfda-how-it-is-used-and-its-limits)
-7. [The side-effect rule: how it is enforced](#the-side-effect-rule-how-it-is-enforced)
-8. [What happens on a new delivery](#what-happens-on-a-new-delivery)
-9. [Results of the last run](#results-of-the-last-run)
-10. [Bonuses](#bonuses)
-11. [Tests](#tests)
-12. [What I would do next](#what-i-would-do-next)
+3. [Which LLM classifies a comment](#which-llm-classifies-a-comment)
+4. [Database](#database)
+5. [Data problems: what I found, what I did, and why](#data-problems-what-i-found-what-i-did-and-why)
+6. [Comments that point to posts that do not exist](#comments-that-point-to-posts-that-do-not-exist)
+7. [openFDA: how it is used and its limits](#openfda-how-it-is-used-and-its-limits)
+8. [The side-effect rule: how it is enforced](#the-side-effect-rule-how-it-is-enforced)
+9. [What happens on a new delivery](#what-happens-on-a-new-delivery)
+10. [Results of the last run](#results-of-the-last-run)
+11. [Bonuses](#bonuses)
+12. [Tests](#tests)
+13. [What I would do next](#what-i-would-do-next)
 
 ---
 
 ## Setup and run
 
-You need Python 3.11 or newer.
+You need Python 3.11 or newer, and at least one of the two free LLMs:
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env          # then put your Gemini key in GEMINI_API_KEY
+cp .env.example .env          # optional: put a Gemini key in GEMINI_API_KEY
+
+# local model (free, no key, no quota):  https://ollama.com  or  brew install ollama
+ollama serve &                 # or start the Ollama app
+ollama pull qwen2.5:7b         # ~4.7 GB, runs on a 16 GB laptop
 ```
 
-The LLM is **Google Gemini** (`gemini-3.5-flash`). A free key comes from
-[aistudio.google.com/apikey](https://aistudio.google.com/apikey). The key is read only from `.env`, which
-is git-ignored, and is sent only in a request header, never in a URL or a log.
+- **Gemini** (`gemini-3.5-flash`, free tier): get a key at
+  [aistudio.google.com/apikey](https://aistudio.google.com/apikey). The key is read only from `.env`, which
+  is git-ignored, and is sent only in a request header, never in a URL or a log.
+- **Ollama** (`qwen2.5:7b`, local): free, and the comments never leave the machine.
+
+By default (`--llm auto`) the pipeline uses **both**: Gemini first, and the local model for whatever Gemini
+cannot do. With only one of them available it uses that one. See
+[Which LLM classifies a comment](#which-llm-classifies-a-comment).
 
 | Command | What it does |
 |---|---|
 | `python main.py data/delivery_1` | load, clean, enrich, classify one delivery folder; write CSV + report |
 | `python main.py data/delivery_2` | the same for the next delivery (any future folder works the same way) |
 | `python main.py --report-only` | rebuild the CSV and report from the database, no LLM call |
-| `python main.py data/delivery_1 --llm offline` | keyword rules instead of an LLM (no key; demos and tests) |
+| `python main.py data/delivery_1 --llm ollama` | one provider only: `auto` (default), `gemini`, `ollama`, `offline` (keyword rules, demos/tests), `anthropic` |
 | `python scripts/evaluate.py` | bonus A: compare with `data/labelled_sample.csv`, write `output/evaluation.md` |
 | `python scripts/watch.py` | bonus B: process every new `data/delivery_*` folder automatically |
 | `docker compose up --build` | bonus C: PostgreSQL + watcher + report at http://localhost:8000/report.html |
 
-Settings in `.env` (all optional except the key; see [.env.example](.env.example)):
+Settings in `.env`, all optional (see [.env.example](.env.example)):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GEMINI_API_KEY` | (none) | Gemini key. Without one the comments are loaded and every unclassified one is flagged for review |
+| `LLM_PROVIDER` | `auto` | `auto` = Gemini, then Ollama; or a single provider |
+| `GEMINI_API_KEY` | (none) | without one, `auto` uses Ollama only |
 | `GEMINI_MODEL` | `gemini-3.5-flash` | model name |
+| `GEMINI_BATCH_SIZE` | `80` | texts per request. The free tier caps requests (about 20 a day), not texts |
+| `GEMINI_MAX_RETRIES` | `2` | retries per batch on 429 / 5xx / network errors (Google's `retryDelay` is honoured) |
+| `GEMINI_COOLDOWN` | `300` | seconds Gemini is paused after a batch runs out of retries |
 | `GEMINI_RPM` | `8` | requests per minute, below the free-tier limit |
-| `LLM_BATCH_SIZE` | `25` | comments per request. Larger batches mean fewer requests against the free tier's daily cap |
-| `LLM_CONCURRENCY` | `4` | batches in flight at once (the per-minute throttle still applies) |
+| `OLLAMA_HOST` | `http://localhost:11434` | Ollama server (from Docker: `http://host.docker.internal:11434`) |
+| `OLLAMA_MODEL` | `qwen2.5:7b` | local model; must be pulled |
+| `OLLAMA_BATCH_SIZE` | `10` | texts per request (small models lose track of long lists) |
+| `LLM_CONCURRENCY` | `4` | batches in flight at once |
 | `DATABASE_URL` | `sqlite:///insights.db` | any SQLAlchemy URL; PostgreSQL works too |
 | `OPENFDA_OFFLINE` | off | no openFDA request; use stored data or the saved snapshot |
+
+If no LLM is available at all, the delivery is still loaded. Every unclassified comment is flagged for
+review, and the run exits with code 2 and says how to fix it.
 
 ---
 
@@ -104,6 +123,63 @@ flowchart LR
 | Enrich | [insights/openfda.py](insights/openfda.py) | one count query per active ingredient, refreshed at most weekly |
 | Classify | [insights/classify.py](insights/classify.py), [insights/safety.py](insights/safety.py) | prompt in [prompts/classify_comments.md](prompts/classify_comments.md) |
 | Report | [insights/results.py](insights/results.py), [insights/report.py](insights/report.py) | Jinja2 template with inline CSS/JS, no external files |
+
+---
+
+## Which LLM classifies a comment
+
+**The problem.** Gemini's free tier was the first choice: it needs no payment and is a strong model. In
+practice it could not finish a run:
+- it allows about **20 requests per day**;
+- it often answers **"503: model overloaded"**, because free-tier traffic has the lowest priority;
+- **every failed try counts against the 20**.
+
+Over two days, overload errors used up the daily quota before a single new comment was classified.
+Waiting does not scale: a pipeline that stops whenever one cloud API is busy is fragile. Paying would fix
+the quota but not the dependency.
+
+**The solution: a chain of providers** (`--llm auto`, [insights/classify.py](insights/classify.py)
+`ChainProvider`):
+
+```mermaid
+flowchart LR
+    B[batch of 80 texts] --> Q{Gemini available?<br/>not paused, quota left}
+    Q -- yes --> G[Gemini<br/>1 request for 80 texts]
+    Q -- no --> O[Ollama qwen2.5:7b<br/>local, chunks of 10]
+    G -- ok --> V[validate + safety net]
+    G -- "503 / 429 / bad answer<br/>after 2 retries: pause 5 min" --> O
+    G -- "text missing or invalid" --> O
+    G -- "daily quota used up:<br/>off for this run" --> O
+    O -- ok --> V
+    O -- fails too --> F[stored failed + flagged,<br/>retried next run]
+    V --> DB[(classifications:<br/>provider + model per text)]
+```
+
+1. **Gemini first, wasting as little quota as possible.**
+   - It sends 80 texts per request.
+   - It retries at most twice, using Google's `retryDelay` when one is given.
+   - After that it **pauses for 5 minutes**. Batches during the pause go to the local model **without a
+     Gemini request**.
+   - A used-up daily quota switches Gemini off for the rest of the run.
+2. **A local model takes over** whatever Gemini could not do: a failed request, a paused Gemini, or a
+   single text missing or invalid in Gemini's answer. It runs through [Ollama](https://ollama.com)
+   (`qwen2.5:7b`, about 3 s per text on a laptop).
+   - It uses the same prompt file, the same user message and the same JSON schema. Ollama's `format`
+     forces valid JSON.
+   - It gets the same validation and the same safety net.
+3. **Every label records its model** (`classifications.provider` / `model`). The report shows the model
+   on each review item and the totals per model. `scripts/evaluate.py` reports agreement per model.
+4. **Nothing is lost if both fail.** The texts are stored as failed, flagged for review and retried next
+   run.
+
+**Why this is the right trade-off:**
+- **Free and always finishes:** no payment, no quota left to run out.
+- **Better privacy:** health-related comments classified locally never leave the machine.
+- **The side-effect rule does not depend on which model answered:** the keyword safety net only adds
+  flags, so a weaker local model can only cause extra review work, never a hidden side effect.
+- **Measured, not assumed:** on 30 texts Gemini had already labelled, the local model agreed on the
+  final side-effect flag for 29. It missed none of Gemini's flags; the one difference was an extra flag.
+  ⟨TBD: larger comparison⟩.
 
 ---
 
@@ -434,13 +510,16 @@ The schema uses only portable types (`TEXT` instead of `VARCHAR(n)`, which Postg
 SQLite ignores). The whole test suite also runs against a real PostgreSQL 16 by setting
 `TEST_DATABASE_URL`, and it passes there. The CSV export is byte-identical on SQLite and PostgreSQL.
 
+The containers reach an Ollama running on the host through `OLLAMA_HOST=http://host.docker.internal:11434`
+in `.env`. Ollama is not a compose service, because a model inside Docker on a Mac runs without the GPU.
+
 ---
 
 ## Tests
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                      # 295 tests, about 3 s, no network
+pytest                      # 324 tests, about 3 s, no network, no Ollama needed
 ruff check .
 TEST_DATABASE_URL=postgresql+psycopg://user@host/db pytest   # the same suite on PostgreSQL
 ```
@@ -458,6 +537,16 @@ for the LLM. [tests/test_pipeline.py](tests/test_pipeline.py) runs whole deliver
 - HTTP 429 retries;
 - a used-up daily quota stopping without waiting.
 
+[tests/test_ollama.py](tests/test_ollama.py) and [tests/test_chain.py](tests/test_chain.py) fake both HTTP
+APIs and cover:
+- the Ollama request shape (same schema, prompt and user message as Gemini);
+- the "run `ollama pull qwen2.5:7b`" message;
+- the fallback on a 503, with no request at all to a paused Gemini;
+- the daily quota switching Gemini off without stopping the run;
+- a text missing from Gemini's answer going to Ollama;
+- both providers failing;
+- the model tag in the report.
+
 ---
 
 ## What I would do next
@@ -468,13 +557,13 @@ for the LLM. [tests/test_pipeline.py](tests/test_pipeline.py) runs whole deliver
 - **A bigger labelled sample.** 20 comments cannot show whether recall is 95 % or 99 %. A few hundred
   labelled comments, with extra weight on borderline cases, would let me tune the prompt and the safety
   net against real misses.
-- **A second opinion for "no side effect".** Send every comment the model did *not* flag to a second model
-  (or the same model with a recall-only prompt). Disagreements go to review. Cheap, because most comments
-  are clearly harmless.
+- **A second opinion for "no side effect".** Send every comment Gemini did *not* flag to the local model as
+  well, with a recall-only question. Disagreements go to review. It costs no quota, because the second
+  model runs locally.
 - **Better openFDA matching.** Filter by route (topical for the cream) and exclude reports where the
   ingredient is not the suspect drug. Add EU data for a German market.
-- **Paid LLM tier or batch API.** The free tier allows 20 requests a day, so a large delivery takes days.
-  A paid tier finishes in minutes for cents.
+- **Upgrade local labels later.** Re-send texts labelled by the local model to Gemini when quota is spare
+  (for example at night), so the stronger model gets the last word where it is available.
 - **Schema migrations** (Alembic) and **CI** (GitHub Actions running the suite on SQLite and PostgreSQL).
 - **Tell the data provider.** Send a short data-quality summary back with each delivery: missing posts,
   conflicting duplicates and date formats, so the exports get better at the source.

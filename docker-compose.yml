@@ -2,7 +2,8 @@
 #   db        PostgreSQL 16 (data in the named volume pgdata)
 #   pipeline  watches ./data for delivery_* folders and runs main.py for each new one (scripts/watch.py)
 #   web       serves ./output: http://localhost:8000/report.html
-# LLM settings (GEMINI_API_KEY, LLM_PROVIDER, ...) come from .env; without a key the deliveries are still
+# LLM settings (GEMINI_API_KEY, OLLAMA_HOST, LLM_PROVIDER, ...) come from .env. For a local model, run Ollama
+# on the host and set OLLAMA_HOST=http://host.docker.internal:11434. Without any LLM the deliveries are still
 # loaded and every unclassified comment is flagged for review.
 
 services:
@@ -30,6 +31,8 @@ services:
         required: false
     environment:
       DATABASE_URL: postgresql+psycopg://insights:insights@db:5432/insights
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # reach Ollama on the host (OLLAMA_HOST in .env), also on Linux
     volumes:
       - ./data:/app/data:ro
       - ./output:/app/output
