@@ -21,3 +21,6 @@ output/*
 .idea/
 .vscode/
 .DS_Store
+
+# Local evidence for the documented numbers (logs, DB backup)
+local/
