@@ -1,10 +1,14 @@
 # docker compose up --build
-#   db        PostgreSQL 16 (data in the named volume pgdata)
-#   pipeline  watches ./data for delivery_* folders and runs main.py for each new one (scripts/watch.py)
-#   web       serves ./output: http://localhost:8000/report.html
-# LLM settings (GEMINI_API_KEY, OLLAMA_HOST, LLM_PROVIDER, ...) come from .env. For a local model, run Ollama
-# on the host and set OLLAMA_HOST=http://host.docker.internal:11434. Without any LLM the deliveries are still
-# loaded and every unclassified comment is flagged for review.
+#   db           PostgreSQL 16 (data in the named volume pgdata)
+#   ollama       the local model server (models in the named volume ollama)
+#   ollama-pull  one-shot: pulls OLLAMA_MODEL (default qwen2.5:7b, ~4.7 GB) once, then exits
+#   pipeline     watches ./data for delivery_* folders and runs main.py for each new one (scripts/watch.py);
+#                starts after the model is pulled
+#   web          serves ./output: http://localhost:8000/report.html
+# LLM settings (GEMINI_API_KEY, LLM_PROVIDER, OLLAMA_MODEL, ...) come from .env; OLLAMA_HOST is set here.
+# Docker on macOS has no GPU access, so the ollama service runs on the CPU there (slow). To use an Ollama
+# running on the Mac itself, set OLLAMA_HOST in the pipeline service to http://host.docker.internal:11434.
+# Without any LLM the deliveries are still loaded and every unclassified comment is flagged for review.
 
 services:
   db:
@@ -22,6 +26,27 @@ services:
       retries: 30
     restart: unless-stopped
 
+  ollama:
+    image: ollama/ollama
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  ollama-pull:
+    image: ollama/ollama
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-qwen2.5:7b}"]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+
   pipeline:
     build: .
     image: comment-insights
@@ -31,14 +56,17 @@ services:
         required: false
     environment:
       DATABASE_URL: postgresql+psycopg://insights:insights@db:5432/insights
+      OLLAMA_HOST: http://ollama:11434        # or http://host.docker.internal:11434 for Ollama on the host
     extra_hosts:
-      - "host.docker.internal:host-gateway"   # reach Ollama on the host (OLLAMA_HOST in .env), also on Linux
+      - "host.docker.internal:host-gateway"   # makes host.docker.internal work on Linux too
     volumes:
       - ./data:/app/data:ro
       - ./output:/app/output
     depends_on:
       db:
         condition: service_healthy
+      ollama-pull:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   web:
@@ -53,3 +81,4 @@ services:
 
 volumes:
   pgdata:
+  ollama:
