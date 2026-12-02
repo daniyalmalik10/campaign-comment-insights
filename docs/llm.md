@@ -29,6 +29,18 @@ labelled either.
 - **One text per local request.** In batches of 10, qwen2.5:7b sometimes put an answer under a
   neighbour's comment id. Now it gets one text per request, and any answer with an id that is not in the
   batch, or an id twice, fails the whole batch (see [the trade-off](#the-trade-off)).
+- **A quote check for every provider.** Each answer also carries `quote`, the first words of its comment
+  copied from the input. The shared validation (`_validate`) checks the quote against that comment's text,
+  ignoring case, punctuation, emoji and spacing. The quote must appear in the text and be at least
+  10 characters long (or the whole text). One wrong or missing quote discards the whole batch, because
+  the model lost track of which answer goes with which comment:
+  - **Gemini:** the batch is not sent to Gemini again, which would cost quota. In the chain, Ollama takes
+    the texts one per request. With Gemini alone they are flagged for review and retried next run.
+  - **Providers without a daily quota** (Ollama with a bigger `OLLAMA_BATCH_SIZE`, Claude): they re-send
+    the texts one at a time.
+  - **The run output** counts mismatches per provider (`quote check: gemini put 2 answers under the wrong
+    comment in 1 batch`), or says every answer matched.
+  - **The limit:** a swap between two comments that start with the same words cannot be seen.
 - **Resumable runs.** Each batch is committed as soon as it is labelled. On Ctrl+C no new request starts,
   the batches in flight are awaited and saved, and the run exits with code 130. A crash or a quota stop
   keeps everything done so far. `python main.py --classify-only` then sends only what is still pending.
@@ -86,10 +98,10 @@ bin". The safety net caught all 4. It flagged nothing Gemini did not, and it fai
 Sentiment is its weakest field. On the hand-checked sample produced by our data generator it agreed on
 topic and flag for all 6 texts it labelled and on sentiment for 4 ([output/evaluation.md](../output/evaluation.md)).
 
-**One risk the ID check cannot catch:** if Gemini put two answers under each other's IDs inside one batch
-of 80, both IDs would still be valid. I have seen no sign of that (Gemini's reasons fit their comments in
-the comparison and the evaluation), but one text per request would rule it out at about 80 times the
-quota.
+**A risk the ID check alone cannot catch:** if Gemini put two answers under each other's IDs inside one
+batch of 80, both IDs would still be valid. The quote check (above) catches that for every provider: the
+swapped answers quote the wrong comment, and the batch goes to the local model instead. Only two
+comments that start with the same words could still swap unnoticed.
 
 **Why that is acceptable here:**
 - **The side-effect rule does not depend on the model.** The keyword safety net runs on every label, and

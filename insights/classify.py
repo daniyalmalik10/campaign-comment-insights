@@ -20,6 +20,11 @@ validated with pydantic. All providers send the same prompt file and the same us
 
 A failed batch never loses a comment: its texts are stored with status 'failed', flagged as possible
 side effects for human review, and retried on the next run.
+
+Every answer quotes the start of its comment; _validate checks the quote for every provider, so answers
+swapped between comments are caught (QuoteMismatch). A mismatched batch is discarded: the next provider
+takes it over (Gemini is never asked again for it), or a provider without a quota re-sends the texts one
+by one. Mismatches are counted per provider (quote_mismatch_<name>, quote_batches_<name>).
 """
 from __future__ import annotations
 
@@ -84,6 +89,18 @@ class ProviderPaused(BatchError):
         super().__init__(message, sent)
 
 
+class QuoteMismatch(BatchError):
+    """An answer's quote is not from its own comment: the model mixed up answers, so the batch is discarded.
+
+    ids: the comment ids whose quote did not match.
+    """
+
+    def __init__(self, ids: list[str]):
+        super().__init__(f"answers did not match the texts (quote of {len(ids)} answer(s) not from their comment: "
+                         f"{', '.join(ids[:5])}{', ...' if len(ids) > 5 else ''})")
+        self.ids = ids
+
+
 class RelabelKept(BatchError):
     """A relabel text no other model could take: its earlier label stays (nothing is written)."""
 
@@ -132,6 +149,7 @@ class Label(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
+    quote: str = ""    # start of the comment, copied by the model; checked in _validate, not stored
     topic: Literal["effect", "side_effect", "price_availability", "usage_question", "other", "spam"]
     sentiment: Literal["positive", "neutral", "negative"]
     side_effect_flag: bool
@@ -148,13 +166,14 @@ OUTPUT_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "id": {"type": "string"},
+                    "quote": {"type": "string"},
                     "topic": {"type": "string", "enum": list(TOPICS)},
                     "sentiment": {"type": "string", "enum": list(SENTIMENTS)},
                     "side_effect_flag": {"type": "boolean"},
                     "reason": {"type": "string"},
                     "reported_effects": {"type": "array", "items": {"type": "string"}},
                 },
-                "required": ["id", "topic", "sentiment", "side_effect_flag", "reason", "reported_effects"],
+                "required": ["id", "quote", "topic", "sentiment", "side_effect_flag", "reason", "reported_effects"],
                 "additionalProperties": False,
             },
         },
@@ -277,7 +296,7 @@ GEMINI_DEFAULT_BATCH_SIZE = 80        # the free tier caps requests, not comment
 GEMINI_DEFAULT_MAX_RETRIES = 2
 GEMINI_RETRY_WAITS = (10, 30)
 GEMINI_DEFAULT_COOLDOWN = 300
-_RESULT_FIELDS = ["id", "topic", "sentiment", "side_effect_flag", "reason", "reported_effects"]
+_RESULT_FIELDS = ["id", "quote", "topic", "sentiment", "side_effect_flag", "reason", "reported_effects"]
 
 # Gemini's responseSchema is an OpenAPI subset: upper-case types, no additionalProperties.
 GEMINI_SCHEMA = {
@@ -289,6 +308,7 @@ GEMINI_SCHEMA = {
                 "type": "OBJECT",
                 "properties": {
                     "id": {"type": "STRING"},
+                    "quote": {"type": "STRING"},
                     "topic": {"type": "STRING", "enum": list(TOPICS)},
                     "sentiment": {"type": "STRING", "enum": list(SENTIMENTS)},
                     "side_effect_flag": {"type": "BOOLEAN"},
@@ -386,6 +406,7 @@ class GeminiProvider:
     """
     name = "gemini"
     status = "ok"
+    quota_limited = True     # every request costs free daily quota: a mismatched batch is not re-sent to it
 
     def __init__(self, session=None, api_key: str | None = None, model: str | None = None,
                  rpm: float | None = None, prompt: str | None = None, sleep=time.sleep,
@@ -650,7 +671,7 @@ class OfflineProvider:
             topic, why = "effect", "talks about the effect"
         else:
             topic, why = "other", "no rule matched"
-        return {"id": item.comment_id, "topic": topic, "sentiment": sentiment,
+        return {"id": item.comment_id, "quote": " ".join(text.split()[:5]), "topic": topic, "sentiment": sentiment,
                 "side_effect_flag": bool(hits), "reason": f"Offline keyword rules: {why}.",
                 "reported_effects": [m.term for m in hits]}
 
@@ -741,7 +762,7 @@ class ChainProvider:
             left: list[Item] = []
             for chunk in (todo[j:j + provider.batch_size] for j in range(0, len(todo), provider.batch_size)):
                 try:
-                    labels = _validate(chunk, provider.classify(chunk))
+                    labels = classify_checked(provider, chunk, self._count)
                 except ConfigError:
                     raise
                 except Exception as e:  # noqa: BLE001 - the next provider takes over; the last one's errors are stored
@@ -889,9 +910,25 @@ def _failed_row(item: Item, error: str, provider, prompt_sha: str, now: datetime
             "safety_added": False, "status": "failed", "error": error[:2000]}
 
 
+def _norm_quote(text: str) -> str:
+    """Case, punctuation, emoji and spacing removed, so a quote may differ from its text only in those."""
+    return " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
+
+
+QUOTE_MIN_CHARS = 10
+
+
+def quote_matches(quote: str, text: str) -> bool:
+    """Is the quote from this text? It must appear in it and be at least QUOTE_MIN_CHARS long (or the whole
+    text, when the text is shorter). A missing quote never matches a text with words."""
+    q, t = _norm_quote(quote), _norm_quote(text)
+    return q in t and len(q) >= min(len(t), QUOTE_MIN_CHARS)
+
+
 def _validate(items: list[Item], raw) -> dict[str, Label | str]:
     """Map every item's comment id to a validated Label or to an error message. BatchError when an answer
-    carries an id that is not in the batch or appears twice."""
+    carries an id that is not in the batch or appears twice; QuoteMismatch when an answer's quote is not
+    from its own comment (answers swapped between comments). Both discard the whole batch."""
     if not isinstance(raw, list):
         raise BatchError("results is not a list")
     ids = {i.comment_id for i in items}
@@ -915,7 +952,34 @@ def _validate(items: list[Item], raw) -> dict[str, Label | str]:
                 found[rid] = f"invalid result: {'.'.join(map(str, err['loc']))}: {err['msg']}"
             continue
         found.setdefault(label.id, label)
+    texts = {i.comment_id: i.text for i in items}
+    wrong = [cid for cid, label in found.items()
+             if isinstance(label, Label) and not quote_matches(label.quote, texts[cid])]
+    if wrong:
+        raise QuoteMismatch(sorted(wrong))
     return {i.comment_id: found.get(i.comment_id, "missing from the model output") for i in items}
+
+
+def classify_checked(provider, items: list[Item], count) -> dict[str, Label | str]:
+    """provider.classify + _validate. On a QuoteMismatch the batch is discarded and counted (count(key, n));
+    a provider without a daily quota then re-sends each text alone, while a quota-limited one (Gemini)
+    re-raises, so the next provider takes the texts over, or they are flagged and retried next run."""
+    try:
+        return _validate(items, provider.classify(items))
+    except QuoteMismatch as e:
+        count(f"quote_mismatch_{provider.name}", len(e.ids))
+        count(f"quote_batches_{provider.name}", 1)
+        if getattr(provider, "quota_limited", False) or len(items) == 1:
+            raise
+    labels: dict[str, Label | str] = {}
+    for item in items:
+        try:
+            labels.update(classify_checked(provider, [item], count))
+        except (ConfigError, StopRun):
+            raise
+        except Exception as e:  # noqa: BLE001 - this text alone failed: flagged (or the next provider)
+            labels[item.comment_id] = f"{type(e).__name__}: {e}"
+    return labels
 
 
 # ---------------------------------------------------------------- run
@@ -989,6 +1053,18 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
         batches = batches[:max_batches]
     state = {"stop": None}                      # the first StopRun, if any
     by_model: Counter = Counter()               # texts labelled ok per model
+    events: Counter = Counter()                 # quote mismatches of a single provider (a chain counts its own)
+    events_lock = threading.Lock()
+
+    def count(key: str, n: int) -> None:
+        with events_lock:
+            events[key] += n
+
+    def work(batch: list[Item]):
+        """One batch: a chain handles its own providers; a single provider's answer is validated here."""
+        if isinstance(provider, ChainProvider):
+            return provider.classify(batch)
+        return ChainResult([Served(provider, batch, labels=classify_checked(provider, batch, count))])
 
     def save(future, batch: list[Item]) -> None:
         """Turn one finished batch into rows and commit them (its own transaction)."""
@@ -1033,7 +1109,7 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
     try:
         with _sigint_deferred():                # a Ctrl+C inside submit() would lose that batch's future
             for b in batches:
-                futures[pool.submit(provider.classify, b)] = b
+                futures[pool.submit(work, b)] = b
         for future in as_completed(futures):
             handled.add(future)
             save(future, futures[future])
@@ -1057,10 +1133,10 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
         except KeyboardInterrupt:               # a second Ctrl+C: stop waiting
             pass
         if isinstance(e, KeyboardInterrupt):
-            raise Interrupted(_finish(stats, provider, by_model)) from e
+            raise Interrupted(_finish(stats, provider, by_model, events)) from e
         raise
     pool.shutdown(wait=True)
-    return _finish(stats, provider, by_model)
+    return _finish(stats, provider, by_model, events)
 
 
 RULES = SimpleNamespace(name="rules", status="rule", model=None, label_model=None)
@@ -1179,8 +1255,9 @@ def _sigint_deferred():
         raise KeyboardInterrupt
 
 
-def _finish(stats: Counter, provider, by_model: Counter) -> dict:
+def _finish(stats: Counter, provider, by_model: Counter, events: Counter | None = None) -> dict:
     stats.update(getattr(provider, "events", {}))
+    stats.update(events or {})
     out = dict(stats)
     if by_model:
         out["by_model"] = dict(by_model)

@@ -36,6 +36,10 @@ APIs and cover:
 - one text per Ollama request by default;
 - an answer under a wrong or repeated comment id failing the whole batch (Gemini's goes to Ollama,
   Ollama's is flagged);
+- the quote check ([tests/test_quote_check.py](../tests/test_quote_check.py)): a fake Gemini swaps two
+  answers, and the batch goes to Ollama one text at a time without a second Gemini request (with
+  Gemini alone, both texts are flagged). Ollama re-sends a swapped batch one by one, and mismatches are
+  counted per provider;
 - the fallback on a 503, with no request at all to a paused Gemini;
 - the daily quota switching Gemini off without stopping the run;
 - a text missing from Gemini's answer going to Ollama;

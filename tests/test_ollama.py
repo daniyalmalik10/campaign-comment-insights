@@ -7,6 +7,7 @@ import requests
 
 from insights import classify
 from insights.classify import OUTPUT_SCHEMA, ConfigError, Item, OllamaProvider, run
+from conftest import quoted_response
 from test_classify import by_comment, comment, label
 from test_gemini import FakeResponse
 
@@ -46,7 +47,7 @@ class OllamaSession:
             step = step(items)
         if isinstance(step, Exception):
             raise step
-        return step
+        return quoted_response(step, items)
 
     @property
     def sent(self):

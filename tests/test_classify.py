@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from insights import db
 from insights.classify import OUTPUT_SCHEMA, AnthropicProvider, ConfigError, Label, OfflineProvider, run
+from conftest import quoted
 from insights.extract import ALIASES
 
 PRODUCTS = [
@@ -53,6 +54,7 @@ class FakeClient:
         out = self.answer(items)
         if isinstance(out, Exception):
             raise out
+        out = quoted(items, out)
         return SimpleNamespace(stop_reason="end_turn",
                                content=[SimpleNamespace(type="thinking", thinking=""),
                                         SimpleNamespace(type="text", text=json.dumps(out))])

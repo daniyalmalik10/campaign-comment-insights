@@ -3,11 +3,13 @@ import json
 import re
 from pathlib import Path
 
+from insights.classify import quote_matches
+
 ROOT = Path(__file__).resolve().parent.parent
 PROMPT = (ROOT / "prompts" / "classify_comments.md").read_text(encoding="utf-8")
 TOPICS = {"effect", "side_effect", "price_availability", "usage_question", "other", "spam"}
 SENTIMENTS = {"positive", "neutral", "negative"}
-FIELDS = {"id", "topic", "sentiment", "side_effect_flag", "reason", "reported_effects"}
+FIELDS = {"id", "quote", "topic", "sentiment", "side_effect_flag", "reason", "reported_effects"}
 
 
 def json_blocks():
@@ -35,8 +37,10 @@ def test_examples_are_valid_outputs():
     for given, out in zip(inputs, outputs, strict=True):
         assert all(set(c) == {"id", "product", "ingredient", "indication", "text"} for c in given)
         assert [c["id"] for c in given] == [r["id"] for r in out["results"]]
+        texts = {c["id"]: c["text"] for c in given}
         for r in out["results"]:
             assert set(r) == FIELDS
+            assert quote_matches(r["quote"], texts[r["id"]]) and r["quote"] in texts[r["id"]]   # copied exactly
             assert r["topic"] in TOPICS and r["sentiment"] in SENTIMENTS
             assert isinstance(r["side_effect_flag"], bool)
             assert r["side_effect_flag"] == (r["topic"] == "side_effect")

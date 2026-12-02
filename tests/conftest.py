@@ -13,6 +13,38 @@ ROOT = Path(__file__).resolve().parent.parent
 dotenv.load_dotenv = lambda *args, **kwargs: False
 
 
+def quoted(items: list[dict], out):
+    """A fake model answer with every result's quote filled in from its comment, as a real model is asked
+    to. A quote a test sets itself (e.g. a swapped one) is kept."""
+    texts = {i["id"]: i["text"] for i in items}
+    results = out.get("results") if isinstance(out, dict) else out
+    if isinstance(results, list):
+        for r in results:
+            if isinstance(r, dict) and r.get("id") in texts:
+                r.setdefault("quote", " ".join(texts[r["id"]].split()[:5]))
+    return out
+
+
+def quoted_response(response, items: list[dict]):
+    """quoted() for a fake HTTP response (Gemini or Ollama shape); returns a copy, other responses as they are."""
+    import copy
+    import json
+
+    data = getattr(response, "_data", None)
+    if getattr(response, "status_code", None) != 200 or not isinstance(data, dict):
+        return response
+    data = copy.deepcopy(data)
+    try:
+        holder, key = ((data["candidates"][0]["content"]["parts"][-1], "text") if "candidates" in data
+                       else (data["message"], "content"))
+        holder[key] = json.dumps(quoted(items, json.loads(holder[key])))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return response
+    new = copy.copy(response)
+    new._data, new.text = data, json.dumps(data)
+    return new
+
+
 def load_script(name: str):
     """Import scripts/<name>.py (scripts/ is not a package)."""
     module_name = f"scripts_{name}"

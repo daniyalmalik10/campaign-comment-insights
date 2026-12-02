@@ -122,6 +122,16 @@ def print_classification(provider, stats: dict, relabel: str | None = None, redo
             print(f"  {key.removeprefix('fallback_from_')} could not do {n} texts; the next model took them over")
         elif key.startswith("skipped_"):
             print(f"  {key.removeprefix('skipped_')} paused or out of quota: {n} texts went straight to the next model")
+    mismatches = {k.removeprefix("quote_mismatch_"): n for k, n in sorted(stats.items())
+                  if k.startswith("quote_mismatch_")}
+    if mismatches:
+        for name, n in mismatches.items():
+            batches = stats.get(f"quote_batches_{name}", 0)
+            print(f"  quote check: {name} put {n} answer{'s' if n != 1 else ''} under the wrong comment in "
+                  f"{batches} batch{'es' if batches != 1 else ''}; discarded and sent again (next model, one "
+                  f"text per request, or flagged for review)")
+    elif stats.get("sent"):
+        print("  quote check: every answer matched its comment")
     if stats.get("quota_stopped"):
         print(f"  daily quota used up: stopped calling; {stats['quota_stopped']} texts not sent "
               f"(flagged for review, retried on the next run)")

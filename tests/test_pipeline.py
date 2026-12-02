@@ -68,7 +68,7 @@ class FakeProvider:
         self.batches.append([i.text for i in items])
         if self.error:
             raise self.error
-        return [{"id": i.comment_id, "topic": "side_effect" if "schwindel" in i.text else "effect",
+        return [{"id": i.comment_id, "quote": i.text, "topic": "side_effect" if "schwindel" in i.text else "effect",
                  "sentiment": "neutral", "side_effect_flag": "schwindel" in i.text,
                  "reason": "Fake model.", "reported_effects": ["DIZZINESS"] if "schwindel" in i.text else []}
                 for i in items]

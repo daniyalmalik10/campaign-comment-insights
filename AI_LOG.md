@@ -102,3 +102,21 @@ before anything imports it. That exposed three more tests that had only passed b
   folder. I saw them appear in `git status`. Fixed by passing an output folder through.
 - **Wrong label in the report:** comments labelled by the offline keyword rules were shown as "flagged by LLM". I
   saw it when I opened the report. Fixed with a separate "offline rules" reason.
+
+## After the first review: a quote check for every provider
+I asked the AI to move "the quote check that catches swapped answers" from the Ollama path into the
+shared validation. It answered that no such check existed. The fix for mix-up 4 was one comment per
+local request plus the ID check, so a model that kept both IDs valid but swapped the two answers would
+pass, and Gemini's 80-comment batches had no protection at all ([docs/llm.md](docs/llm.md) named this as
+an open risk). I decided to build the check:
+- every answer now carries `quote`, the first words of its comment, and the shared `_validate` checks it
+  for every provider (Gemini, Ollama, Claude, offline);
+- a mismatch discards the whole batch. Gemini is never asked again for it (that would cost quota): in the
+  chain the local model takes the texts one by one, and with Gemini alone they are flagged and retried
+  next run. A provider without a quota re-sends the texts one by one;
+- the run output counts mismatches per provider.
+
+**How I checked it:** a fake Gemini that swaps two answers ([tests/test_quote_check.py](tests/test_quote_check.py)).
+With the check switched off, 7 of its 11 tests fail. **Limit:** two comments that start with the same
+words can still swap unnoticed. Labels already stored were not re-sent: the check applies to new
+answers.

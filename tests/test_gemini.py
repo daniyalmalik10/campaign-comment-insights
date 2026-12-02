@@ -11,6 +11,7 @@ from insights import classify
 from insights.classify import (
     QUOTA_REASON, ConfigError, DailyQuotaExceeded, GeminiProvider, OfflineProvider, ProviderPaused, Throttle, run,
 )
+from conftest import quoted_response
 from test_classify import by_comment, comment, label, rows
 
 KEY = "test-key-123"
@@ -41,7 +42,7 @@ class FakeSession:
             step = step(items)
         if isinstance(step, Exception):
             raise step
-        return step
+        return quoted_response(step, items)
 
     @property
     def sent(self):

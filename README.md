@@ -149,6 +149,7 @@ sections below explain them in detail.
 | **Free chain: Gemini, then a local model** | a paid API; Gemini alone | runs end to end for free and always finishes; local comments never leave the machine | the local model is weaker (see [the trade-off](docs/llm.md#the-trade-off)); a real client should pay |
 | **Pause Gemini instead of retrying** | retry with backoff | failed tries count against the free daily cap, so retries burned the quota | some batches go to the weaker model during a pause |
 | **One text per local request** | batches of 10 | in batches the 7B model put answers under the wrong comment; one text per request makes that impossible | slower local runs |
+| **Every answer quotes its comment** | trust the comment id | an answer under a valid but wrong id passes an id check; a quote from another comment does not, for every provider | a few output tokens per answer; a mismatched Gemini batch goes to the slower local model |
 | **Merge only exact near-duplicates; no spam rules** | fuzzy or semantic matching; keyword spam rules | one word or another product can turn a harmless text into a side effect | fewer calls saved than possible |
 | **SQLAlchemy Core, portable types** | an ORM; SQLite only | the same code on SQLite and PostgreSQL (bonus C), with explicit SQL that is easy to review | more hand-written queries |
 | **One static HTML report** | a web app | one file that works offline and on a phone, needs no server, and can be mailed to the safety team | no interaction beyond filters in the page |
@@ -163,6 +164,9 @@ first retry logic burned the whole day's quota on retries. So the default (`--ll
 - Gemini with 80 texts per request, at most 2 retries, then a 5-minute pause instead of more retries;
 - whatever Gemini cannot do goes to `qwen2.5:7b` through Ollama, one text per request (in batches it
   mixed up which answer belonged to which comment);
+- every answer quotes the start of its comment, and the shared validation checks the quote for every
+  provider. A batch with swapped answers is discarded without another Gemini request: the local model
+  takes it one text at a time, or it is flagged for review. The run output counts mismatches per provider;
 - runs are resumable (`--classify-only`), and local labels can be upgraded later (`--relabel-model`).
 
 The local model is weaker, which the safety net makes up for: on 60 texts Gemini had labelled, the local
