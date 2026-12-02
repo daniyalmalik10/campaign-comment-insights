@@ -708,11 +708,13 @@ class ChainProvider:
         self.events: Counter = Counter()
         self.relabel_prefix: str | None = None   # set by run() for --relabel-model
         self.relabel: frozenset[str] = frozenset()   # text hashes being relabelled
+        self.redo = False                        # --redo-model: every model may relabel, the same one too
         self._lock = threading.Lock()
 
     def may_label(self, provider, item: Item) -> bool:
-        """A relabel text never goes back to a model matching the prefix it is being relabelled away from."""
-        return not (item.text_hash in self.relabel
+        """A relabel text never goes back to a model matching the prefix it is being relabelled away from
+        (unless redo: then the same model labels it again)."""
+        return self.redo or not (item.text_hash in self.relabel
                     and (_label_model(provider) or "").startswith(self.relabel_prefix or ""))
 
     def _counted(self, items: list[Item]) -> int:
@@ -937,7 +939,8 @@ class Interrupted(KeyboardInterrupt):
 
 
 def run(engine: Engine, provider, batch_size: int | None = None, concurrency: int | None = None,
-        now: datetime | None = None, max_batches: int | None = None, relabel: str | None = None) -> dict:
+        now: datetime | None = None, max_batches: int | None = None, relabel: str | None = None,
+        redo: bool = False) -> dict:
     """Classify every pending text. Raises ConfigError (after cancelling queued batches) if the
     provider cannot work at all.
 
@@ -954,16 +957,19 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
     relabel (a model name prefix, e.g. "ollama") also re-sends texts whose ok label came from such a
     model, to the other models only. A relabel can only upgrade: if no other model labels the text, its
     earlier label stays as it was (stat relabel_kept).
+
+    redo (with relabel): the texts may go to every model, the one that labelled them included, e.g. to
+    label them again after a fix to that model's setup. The same rule holds: only a new ok label replaces one.
     """
     now = now or datetime.now(timezone.utc)
     batch_size = batch_size or getattr(provider, "batch_size", None) or BATCH_SIZE
     concurrency = concurrency or int(os.environ.get("LLM_CONCURRENCY") or DEFAULT_CONCURRENCY)
     prompt_sha = prompt_hash(provider.prompt)
-    relabel = relabel if _check_relabel(provider, relabel) else None
+    relabel = (relabel or None) if redo else (relabel if _check_relabel(provider, relabel) else None)
     with engine.connect() as conn:
         to_send, empty, attempts, relabels = pending(conn, provider, relabel)
     if isinstance(provider, ChainProvider):
-        provider.relabel_prefix, provider.relabel = relabel, frozenset(relabels)
+        provider.relabel_prefix, provider.relabel, provider.redo = relabel, frozenset(relabels), redo
 
     stats: Counter = Counter(pending=len(to_send), rule=len(empty))
     if relabel:

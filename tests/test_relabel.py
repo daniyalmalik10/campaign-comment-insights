@@ -8,10 +8,10 @@ from conftest import engine_url
 from insights import classify, db
 from insights.classify import ConfigError, pending, run
 from test_chain import GEMINI_MODEL, OLLAMA_MODEL, OVERLOADED, chain, many
-from test_classify import by_comment, comment
+from test_classify import by_comment, comment, label
 from test_gemini import FakeSession, daily_quota, gemini
 from test_gemini import ok_all as gemini_ok
-from test_ollama import OllamaSession, ollama
+from test_ollama import OllamaSession, chat, ollama
 from test_ollama import ok_all as ollama_ok
 
 FIRST = {f"CMT-{n:06d}" for n in range(1, 11)}              # labelled by Gemini in labelled_mix()
@@ -122,6 +122,58 @@ def test_main_classify_only_relabel(engine, load, tmp_path, monkeypatch, capsys)
 @pytest.mark.parametrize("argv", [["--report-only", "--relabel-model", "ollama"],
                                   ["--classify-only", "--relabel-model", " "]])
 def test_relabel_usage_errors(argv):
+    with pytest.raises(SystemExit) as e:
+        main.main(argv)
+    assert e.value.code == 2
+
+
+# ---------------------------------------------------------------- --redo-model
+
+def test_redo_sends_local_labels_back_to_the_local_model(engine, load):
+    """After a fix to the local setup (one text per request), its own labels are made again with it."""
+    labelled_mix(engine, load)
+    o = OllamaSession(lambda items: chat([label(items[0]["id"], reason="Labelled again.")]))
+    stats = run(engine, ollama(o), concurrency=1, relabel="ollama", redo=True)
+
+    assert sent_ids(o) == [f"CMT-{n:06d}" for n in range(11, 31)]     # Gemini labels are not re-sent
+    assert (stats["relabel"], stats["relabelled"], stats.get("relabel_kept", 0)) == (20, 20, 0)
+    rows = by_comment(engine)
+    assert {rows[c]["reason"] for c in rows if c not in FIRST} == {"Labelled again."}
+    assert {rows[c]["reason"] for c in FIRST} == {"Model says so."}
+
+
+def test_redo_in_a_chain_may_use_every_model(engine, load):
+    labelled_mix(engine, load)
+    g, o = FakeSession(OVERLOADED), OllamaSession(ollama_ok)          # Gemini down: Ollama takes them
+    stats = run(engine, chain(g, o), concurrency=1, relabel="ollama", redo=True)
+    assert len(o.sent) == 20 and stats["relabelled"] == 20
+
+
+def test_redo_failing_keeps_the_earlier_labels(engine, load):
+    labelled_mix(engine, load)
+    before = by_comment(engine)
+    o = OllamaSession(lambda items: chat([label("CMT-999999")]))       # every answer under a wrong id
+    stats = run(engine, ollama(o), concurrency=1, relabel="ollama", redo=True)
+    assert stats["relabel_kept"] == 20 and stats.get("relabelled", 0) == 0 and stats.get("failed", 0) == 0
+    assert by_comment(engine) == before
+
+
+def test_main_redo_model(engine, load, tmp_path, monkeypatch, capsys):
+    labelled_mix(engine, load)
+    monkeypatch.setenv("DATABASE_URL", engine_url(engine))
+    o = OllamaSession(ollama_ok)
+    monkeypatch.setattr(classify, "make_provider", lambda name=None: ollama(o))
+    assert main.main(["--classify-only", "--llm", "ollama", "--redo-model", "ollama",
+                      "--out", str(tmp_path / "out")]) == 0
+    out = capsys.readouterr().out
+    assert "relabel: 20 texts with a label from ollama*, 20 labelled again, 0 kept their label" in out
+    assert len(o.sent) == 20
+
+
+@pytest.mark.parametrize("argv", [["--report-only", "--redo-model", "ollama"],
+                                  ["--classify-only", "--redo-model", " "],
+                                  ["--classify-only", "--redo-model", "ollama", "--relabel-model", "ollama"]])
+def test_redo_usage_errors(argv):
     with pytest.raises(SystemExit) as e:
         main.main(argv)
     assert e.value.code == 2

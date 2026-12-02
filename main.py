@@ -1,6 +1,7 @@
 """Process one delivery folder:  python main.py data/delivery_1
 Finish pending classification:   python main.py --classify-only
 Upgrade local labels later:      python main.py --classify-only --relabel-model ollama
+Label them again, same model:    python main.py --classify-only --llm ollama --redo-model ollama
 Re-create the outputs only:      python main.py --report-only
 
 Writes output/classified_comments.csv and output/report.html after every run.
@@ -61,7 +62,7 @@ def print_openfda(results: list[dict]) -> None:
         print(f"  {r['ingredient']:{width}}  {detail}")
 
 
-def print_classification(provider, stats: dict, relabel: str | None = None) -> None:
+def print_classification(provider, stats: dict, relabel: str | None = None, redo: bool = False) -> None:
     model = f" ({provider.model})" if getattr(provider, "model", None) else ""
     print(f"Classification with {provider.name}{model}")
     for note in getattr(provider, "notes", []):
@@ -74,7 +75,8 @@ def print_classification(provider, stats: dict, relabel: str | None = None) -> N
     print(f"  ok: {stats.get('ok', 0)}, failed (flagged, retried next run): {stats.get('failed', 0)}")
     if relabel:
         print(f"  relabel: {stats.get('relabel', 0)} texts with a label from {relabel}*, "
-              f"{stats.get('relabelled', 0)} upgraded, {stats.get('relabel_kept', 0)} kept their label")
+              f"{stats.get('relabelled', 0)} {'labelled again' if redo else 'upgraded'}, "
+              f"{stats.get('relabel_kept', 0)} kept their label")
     saved = stats.get("rules", 0) + stats.get("dedup", 0) + stats.get("dedup_earlier", 0)
     if saved:
         print(f"  without a model call: {stats.get('rules', 0)} by rules, "
@@ -121,6 +123,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="also re-send texts whose label came from a model starting with PREFIX, to the other "
                          "models only (e.g. ollama: upgrade local labels once the Gemini quota is back); "
                          "a label is only replaced by a new successful one")
+    ap.add_argument("--redo-model", metavar="PREFIX",
+                    help="like --relabel-model, but every model may take the texts, the same one too "
+                         "(e.g. --llm ollama --redo-model ollama after a fix to the local setup)")
     ap.add_argument("--out", default="output", help="output folder (default: output)")
     args = ap.parse_args(argv)
     if args.folder and (args.report_only or args.classify_only):
@@ -129,6 +134,9 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("give a delivery folder, or --classify-only, or --report-only")
     if args.relabel_model is not None and (args.report_only or not args.relabel_model.strip()):
         ap.error("--relabel-model needs a model name prefix and a classifying run (not --report-only)")
+    if args.redo_model is not None and (args.report_only or not args.redo_model.strip() or args.relabel_model):
+        ap.error("--redo-model needs a model name prefix and a classifying run (not --report-only), "
+                 "and cannot be combined with --relabel-model")
 
     engine = db.get_engine()
     db.init_db(engine)
@@ -157,11 +165,12 @@ def main(argv: list[str] | None = None) -> int:
 
 def classify_pending(engine, args) -> int:
     """Classify every pending text; 0 = done, 130 = Ctrl+C (work so far kept), 2 = no usable LLM."""
+    relabel, redo = args.redo_model or args.relabel_model, bool(args.redo_model)
     try:
         provider = classify.make_provider(args.llm)
-        print_classification(provider, classify.run(engine, provider, relabel=args.relabel_model), args.relabel_model)
+        print_classification(provider, classify.run(engine, provider, relabel=relabel, redo=redo), relabel, redo)
     except classify.Interrupted as e:
-        print_classification(provider, e.stats, args.relabel_model)
+        print_classification(provider, e.stats, relabel, redo)
         print(f"interrupted: {e.stats.get('ok', 0)} texts classified and saved; "
               "continue with: python main.py --classify-only", file=sys.stderr)
         return 130
