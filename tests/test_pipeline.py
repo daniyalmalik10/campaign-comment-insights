@@ -6,6 +6,8 @@ LLM is a fake provider, or the real GeminiProvider with a fake HTTP session and 
 import csv
 import json
 import re
+import os
+import signal
 import threading
 import time
 
@@ -333,3 +335,65 @@ def test_daily_quota_stops_without_waiting(env, capsys, monkeypatch):
     later = FakeSession(ok_all)                                   # next day: the quota is back
     env.run(d1, gemini(later, FakeTime()))
     assert len(later.sent) == 60 and {r[3] for r in env.labels().values()} == {"false"}
+
+
+# ---------------------------------------------------------------- resumable runs
+
+class CtrlC(FakeProvider):
+    """Presses Ctrl+C (a KeyboardInterrupt in the main thread, as the terminal would) while batch `at`
+    is in flight; that batch still answers a moment later."""
+    batch_size = 3
+
+    def __init__(self, at):
+        super().__init__()
+        self.at, self.calls = at, 0
+
+    def classify(self, items):
+        self.calls += 1
+        if self.calls == self.at:
+            time.sleep(0.2)                     # let the main thread save the previous batch first
+            os.kill(os.getpid(), signal.SIGINT)   # what Ctrl+C in the terminal sends
+            time.sleep(0.2)                     # still in flight when the interrupt is handled
+        return super().classify(items)
+
+
+def ten_comments():
+    return [c(f"CMT-{n:02d}", f"Kommentar Nummer {n}") for n in range(1, 11)]   # batches of 3: 3, 3, 3, 1
+
+
+def test_ctrl_c_keeps_finished_batches_and_sends_nothing_new(env, monkeypatch, capsys):
+    folder = delivery(env.tmp, "d1", ten_comments())
+    p = CtrlC(at=2)
+    monkeypatch.setattr(classify, "make_provider", lambda name=None: p)
+    assert main.main([str(folder), "--out", str(env.output)]) == 130
+    assert p.calls == 2                                     # batches 3 and 4 never started
+    assert env.count(db.classifications, db.classifications.c.status == "ok") == 6   # batch 1 + the one in flight
+    err = capsys.readouterr().err
+    assert "interrupted: 6 texts classified and saved" in err and "--classify-only" in err
+    assert sum(r[3] == "true" for r in env.csv()[1:]) == 4  # the rest is exported as flagged, not lost
+
+
+def test_ctrl_c_awaits_and_saves_every_batch_in_flight(env):
+    from insights.load import load_delivery
+    load_delivery(env.engine, delivery(env.tmp, "d1", ten_comments()))
+    b_started = threading.Event()
+
+    class TwoInFlight(FakeProvider):
+        batch_size = 3
+
+        def classify(self, items):
+            if items[0].comment_id == "CMT-000001":         # batch A: Ctrl+C once B is under way
+                b_started.wait(2)
+                os.kill(os.getpid(), signal.SIGINT)   # what Ctrl+C in the terminal sends
+                time.sleep(0.2)
+            else:
+                b_started.set()
+                time.sleep(0.4)
+            return super().classify(items)
+
+    p = TwoInFlight()
+    with pytest.raises(classify.Interrupted) as e:
+        classify.run(env.engine, p, concurrency=2)
+    assert e.value.stats["ok"] == 6                         # A and B were awaited and saved
+    assert len(p.batches) == 2                              # C and D were cancelled before they started
+    assert env.count(db.classifications) == 6

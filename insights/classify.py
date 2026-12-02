@@ -27,9 +27,11 @@ import hashlib
 import json
 import os
 import re
+import signal
 import threading
 import time
 from collections import Counter
+from contextlib import contextmanager
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -869,10 +871,23 @@ def _stopped_row(item: Item, stop: StopRun, provider, prompt_sha: str, now: date
     return row
 
 
+class Interrupted(KeyboardInterrupt):
+    """Ctrl+C during run(): queued batches were cancelled, finished ones saved. stats: what was done."""
+
+    def __init__(self, stats: dict):
+        super().__init__("classification interrupted")
+        self.stats = stats
+
+
 def run(engine: Engine, provider, batch_size: int | None = None, concurrency: int | None = None,
         now: datetime | None = None, max_batches: int | None = None) -> dict:
     """Classify every pending text. Raises ConfigError (after cancelling queued batches) if the
     provider cannot work at all.
+
+    Resumable: every finished batch is committed in its own transaction at once, so a crash, Ctrl+C or a
+    quota stop keeps all work done so far, and the next run sends only what is still pending.
+    On Ctrl+C no new request starts; batches already in flight are awaited and saved (they have cost
+    quota), then Interrupted is raised. A second Ctrl+C stops waiting.
 
     When the provider stops the run (daily quota used up), no further request is made: queued
     batches are cancelled and their texts stored as failed + flagged (retried next run). A batch the
@@ -893,44 +908,93 @@ def run(engine: Engine, provider, batch_size: int | None = None, concurrency: in
     batches = [to_send[i:i + batch_size] for i in range(0, len(to_send), batch_size)]
     if max_batches is not None:
         batches = batches[:max_batches]
-    stop: StopRun | None = None                 # the first reason the run stopped, if any
+    state = {"stop": None}                      # the first StopRun, if any
     by_model: Counter = Counter()               # texts labelled ok per model
-    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
-        futures = {pool.submit(provider.classify, b): b for b in batches}
+
+    def save(future, batch: list[Item]) -> None:
+        """Turn one finished batch into rows and commit them (its own transaction)."""
         try:
-            for future in as_completed(futures):
-                batch = futures[future]
-                try:
-                    raw = future.result()
-                except (StopRun, CancelledError) as e:
-                    for f in futures:
-                        f.cancel()
-                    if isinstance(e, StopRun) and stop is None:
-                        stop = e
-                    this = e if isinstance(e, StopRun) else stop
-                    sent = isinstance(e, StopRun) and e.sent
-                    stats[this.stat] += 0 if sent else len(batch)     # texts not sent because of the stop
-                    stats["failed"] += len(batch)
-                    stats["flagged"] += len(batch)
-                    if sent:
-                        stats["batches"] += 1
-                        stats["sent"] += len(batch)
-                    _write(engine, [_stopped_row(i, this, provider, prompt_sha, now, attempts.get(i.text_hash, 0) + sent)
-                                    for i in batch])
-                    continue
-                except ConfigError:
-                    raise
-                except Exception as e:  # noqa: BLE001 - any batch failure is flagged for review
-                    raw = e
-                parts = raw if isinstance(raw, ChainResult) else [_served(provider, batch, raw)]
-                rows = []
-                for part in parts:
-                    rows += _part_rows(part, attempts, prompt_sha, now, stats, by_model)
-                _write(engine, rows)
-        except ConfigError:
+            raw = future.result()
+        except (StopRun, CancelledError) as e:
             for f in futures:
                 f.cancel()
+            if isinstance(e, StopRun) and state["stop"] is None:
+                state["stop"] = e
+            this = e if isinstance(e, StopRun) else state["stop"]
+            sent = isinstance(e, StopRun) and e.sent
+            stats[this.stat] += 0 if sent else len(batch)     # texts not sent because of the stop
+            stats["failed"] += len(batch)
+            stats["flagged"] += len(batch)
+            if sent:
+                stats["batches"] += 1
+                stats["sent"] += len(batch)
+            _write(engine, [_stopped_row(i, this, provider, prompt_sha, now, attempts.get(i.text_hash, 0) + sent)
+                            for i in batch])
+            return
+        except ConfigError:
             raise
+        except Exception as e:  # noqa: BLE001 - any batch failure is flagged for review
+            raw = e
+        parts = raw if isinstance(raw, ChainResult) else [_served(provider, batch, raw)]
+        rows = []
+        for part in parts:
+            rows += _part_rows(part, attempts, prompt_sha, now, stats, by_model)
+        _write(engine, rows)
+
+    pool = ThreadPoolExecutor(max_workers=max(1, concurrency))
+    futures: dict = {}
+    handled = set()
+    try:
+        with _sigint_deferred():                # a Ctrl+C inside submit() would lose that batch's future
+            for b in batches:
+                futures[pool.submit(provider.classify, b)] = b
+        for future in as_completed(futures):
+            handled.add(future)
+            save(future, futures[future])
+    except ConfigError:
+        for f in futures:
+            f.cancel()
+        pool.shutdown(wait=True)
+        raise
+    except BaseException as e:                  # Ctrl+C (or a crash): keep what is done, start nothing new
+        pool.shutdown(wait=False, cancel_futures=True)
+        try:
+            for future, batch in futures.items():
+                if future in handled or future.cancelled():
+                    continue
+                handled.add(future)
+                try:
+                    future.exception()          # wait for the request in flight
+                except CancelledError:
+                    continue
+                save(future, batch)
+        except KeyboardInterrupt:               # a second Ctrl+C: stop waiting
+            pass
+        if isinstance(e, KeyboardInterrupt):
+            raise Interrupted(_finish(stats, provider, by_model)) from e
+        raise
+    pool.shutdown(wait=True)
+    return _finish(stats, provider, by_model)
+
+
+@contextmanager
+def _sigint_deferred():
+    """Hold back Ctrl+C for a moment and raise it afterwards (main thread with the default handler only)."""
+    if threading.current_thread() is not threading.main_thread() or \
+            signal.getsignal(signal.SIGINT) is not signal.default_int_handler:
+        yield
+        return
+    pressed = []
+    previous = signal.signal(signal.SIGINT, lambda signum, frame: pressed.append(signum))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    if pressed:
+        raise KeyboardInterrupt
+
+
+def _finish(stats: Counter, provider, by_model: Counter) -> dict:
     stats.update(getattr(provider, "events", {}))
     out = dict(stats)
     if by_model:

@@ -128,6 +128,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         provider = classify.make_provider(args.llm)
         print_classification(provider, classify.run(engine, provider))
+    except classify.Interrupted as e:
+        print_classification(provider, e.stats)
+        print(f"interrupted: {e.stats.get('ok', 0)} texts classified and saved; "
+              "continue with: python main.py --classify-only", file=sys.stderr)
+        print_outputs(report.write_outputs(engine, args.out))   # unclassified texts appear flagged
+        return 130
     except classify.ConfigError as e:
         print(f"classification stopped: {e}", file=sys.stderr)
         print("set GEMINI_API_KEY in .env (see .env.example), start Ollama with the model pulled, "
