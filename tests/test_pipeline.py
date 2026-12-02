@@ -372,6 +372,21 @@ def test_ctrl_c_keeps_finished_batches_and_sends_nothing_new(env, monkeypatch, c
     assert "interrupted: 6 texts classified and saved" in err and "--classify-only" in err
     assert sum(r[3] == "true" for r in env.csv()[1:]) == 4  # the rest is exported as flagged, not lost
 
+    # resume: no delivery, only what is still pending is sent
+    rest = FakeProvider()
+    monkeypatch.setattr(classify, "make_provider", lambda name=None: rest)
+    assert main.main(["--classify-only", "--out", str(env.output)]) == 0
+    assert sorted(rest.sent) == sorted(f"Kommentar Nummer {n}" for n in (7, 8, 9, 10))
+    assert env.count(db.classifications, db.classifications.c.status == "ok") == 10
+    assert env.count(db.deliveries) == 1                    # no new delivery was loaded
+
+    # and once everything is done, --classify-only makes no call at all
+    idle = FakeProvider()
+    monkeypatch.setattr(classify, "make_provider", lambda name=None: idle)
+    capsys.readouterr()
+    assert main.main(["--classify-only", "--out", str(env.output)]) == 0
+    assert idle.sent == [] and "nothing new" in capsys.readouterr().out
+
 
 def test_ctrl_c_awaits_and_saves_every_batch_in_flight(env):
     from insights.load import load_delivery
@@ -397,3 +412,11 @@ def test_ctrl_c_awaits_and_saves_every_batch_in_flight(env):
     assert e.value.stats["ok"] == 6                         # A and B were awaited and saved
     assert len(p.batches) == 2                              # C and D were cancelled before they started
     assert env.count(db.classifications) == 6
+
+
+@pytest.mark.parametrize("argv", [["data/delivery_1", "--classify-only"], ["--classify-only", "--report-only"],
+                                  ["data/delivery_1", "--report-only"]])
+def test_classify_only_and_report_only_take_no_folder(argv):
+    with pytest.raises(SystemExit) as e:
+        main.main(argv)
+    assert e.value.code == 2

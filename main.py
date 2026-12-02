@@ -1,4 +1,5 @@
 """Process one delivery folder:  python main.py data/delivery_1
+Finish pending classification:   python main.py --classify-only
 Re-create the outputs only:      python main.py --report-only
 
 Writes output/classified_comments.csv and output/report.html after every run.
@@ -99,32 +100,46 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--llm", choices=list(classify.PROVIDERS), default=None,
                     help="classification provider (default: LLM_PROVIDER or auto). auto = Gemini, and a "
                          "local Ollama model for whatever Gemini cannot do; offline = keyword rules, no LLM")
-    ap.add_argument("--report-only", action="store_true",
-                    help="only write the CSV and report from the database (no load, openFDA or LLM call)")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--report-only", action="store_true",
+                      help="only write the CSV and report from the database (no load, openFDA or LLM call)")
+    mode.add_argument("--classify-only", action="store_true",
+                      help="no new delivery: classify what is still pending (new, changed or failed texts), "
+                           "e.g. after Ctrl+C or a quota stop; then write the CSV and report")
     ap.add_argument("--out", default="output", help="output folder (default: output)")
     args = ap.parse_args(argv)
-    if not args.folder and not args.report_only:
-        ap.error("give a delivery folder, or --report-only")
+    if args.folder and (args.report_only or args.classify_only):
+        ap.error("--report-only and --classify-only work on the database; give no delivery folder")
+    if not args.folder and not args.report_only and not args.classify_only:
+        ap.error("give a delivery folder, or --classify-only, or --report-only")
 
     engine = db.get_engine()
     db.init_db(engine)
     if args.report_only:
         print_outputs(report.write_outputs(engine, args.out))
         return 0
-    try:
-        stats = load_delivery(engine, args.folder)
-    except (FileNotFoundError, ValueError) as e:
-        print(f"error: {e}", file=sys.stderr)
-        print("nothing was written to the database", file=sys.stderr)
-        return 1
-    print_summary(args.folder, stats)
+    if args.folder:
+        try:
+            stats = load_delivery(engine, args.folder)
+        except (FileNotFoundError, ValueError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            print("nothing was written to the database", file=sys.stderr)
+            return 1
+        print_summary(args.folder, stats)
 
-    # Enrichment runs after the load's transaction: a network problem never undoes the load.
-    try:
-        print_openfda(openfda.refresh(engine))
-    except Exception as e:  # noqa: BLE001 - enrichment is optional for the load
-        print(f"openFDA enrichment skipped: {type(e).__name__}: {e}", file=sys.stderr)
+        # Enrichment runs after the load's transaction: a network problem never undoes the load.
+        try:
+            print_openfda(openfda.refresh(engine))
+        except Exception as e:  # noqa: BLE001 - enrichment is optional for the load
+            print(f"openFDA enrichment skipped: {type(e).__name__}: {e}", file=sys.stderr)
 
+    code = classify_pending(engine, args)
+    print_outputs(report.write_outputs(engine, args.out))   # unclassified texts appear flagged
+    return code
+
+
+def classify_pending(engine, args) -> int:
+    """Classify every pending text; 0 = done, 130 = Ctrl+C (work so far kept), 2 = no usable LLM."""
     try:
         provider = classify.make_provider(args.llm)
         print_classification(provider, classify.run(engine, provider))
@@ -132,16 +147,13 @@ def main(argv: list[str] | None = None) -> int:
         print_classification(provider, e.stats)
         print(f"interrupted: {e.stats.get('ok', 0)} texts classified and saved; "
               "continue with: python main.py --classify-only", file=sys.stderr)
-        print_outputs(report.write_outputs(engine, args.out))   # unclassified texts appear flagged
         return 130
     except classify.ConfigError as e:
         print(f"classification stopped: {e}", file=sys.stderr)
         print("set GEMINI_API_KEY in .env (see .env.example), start Ollama with the model pulled, "
-              "or run with --llm offline; the delivery itself was loaded and unclassified comments are "
-              "flagged for review", file=sys.stderr)
-        print_outputs(report.write_outputs(engine, args.out))   # unclassified texts appear flagged
+              "or run with --llm offline; the data itself is in the database and unclassified comments "
+              "are flagged for review", file=sys.stderr)
         return 2
-    print_outputs(report.write_outputs(engine, args.out))
     return 0
 
 
