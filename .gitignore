@@ -15,6 +15,7 @@ output/*
 !output/classified_comments.csv
 !output/report.html
 !output/evaluation.md
+!output/model_comparison.md
 
 # Editors / OS
 .idea/
